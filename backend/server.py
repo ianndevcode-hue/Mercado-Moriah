@@ -338,22 +338,22 @@ async def health():
 # CATÁLOGO PÚBLICO (/api/...)
 # ===================================================================
 @api.get("/categories")
-async def get_categories(only_with_products: bool = Query(True)):
+async def get_categories(only_with_products: bool = Query(False)):
     if config.pdv_configured:
         try:
             grupos = await fetch_grupos()
             cats = [map_grupo(g).model_dump() for g in grupos]
 
-            if only_with_products and cats:
-                produtos = await fetch_produtos()
-                price_map = await fetch_price_map()
-                counts: dict[str, int] = {}
-                for p in produtos:
-                    cod = str(p.get("codigo") or "")
-                    grp = str(p.get("codGrupo") or "")
-                    if grp and price_map.get(cod, 0) > 0 and p.get("status", True):
-                        counts[grp] = counts.get(grp, 0) + 1
-                cats = [c | {"product_count": counts.get(c["id"], 0)} for c in cats]
+            # Sempre conta produtos por categoria (mesmo sem preço)
+            produtos = await fetch_produtos()
+            counts: dict[str, int] = {}
+            for p in produtos:
+                grp = str(p.get("codGrupo") or "")
+                if grp and p.get("status", True):
+                    counts[grp] = counts.get(grp, 0) + 1
+            cats = [c | {"product_count": counts.get(c["id"], 0)} for c in cats]
+
+            if only_with_products:
                 cats = [c for c in cats if c["product_count"] > 0]
 
             if cats:
@@ -364,7 +364,10 @@ async def get_categories(only_with_products: bool = Query(True)):
 
 
 @api.get("/products")
-async def get_products(category_id: Optional[str] = None, q: Optional[str] = None):
+async def get_products(category_id: Optional[str] = None, q: Optional[str] = None, include_no_price: bool = Query(True)):
+    """Lista todos os produtos sincronizados do PDV LEGAL.
+    include_no_price=true (padrão): inclui produtos sem preço cadastrado como 'Sob consulta'.
+    """
     if config.pdv_configured:
         try:
             produtos = await fetch_produtos()
@@ -373,10 +376,10 @@ async def get_products(category_id: Optional[str] = None, q: Optional[str] = Non
             out: list[dict] = []
             for p in produtos:
                 cod = str(p.get("codigo") or "")
-                if not cod:
+                if not cod or not p.get("status", True):
                     continue
                 regular = price_map.get(cod, 0.0)
-                if regular <= 0 or not p.get("status", True):
+                if regular <= 0 and not include_no_price:
                     continue
                 out.append(map_produto(p, regular_price=regular, club_price=None, stock=0).model_dump())
 
@@ -967,8 +970,332 @@ async def admin_sync(_: dict = Depends(require_admin)):
 
 
 # ===================================================================
-# REGISTRO
+# FASE 2 — Recebimento via XML NF-e + Conferência cega
 # ===================================================================
+from nfe_parser import parse_nfe_xml, comparar_conferencia
+
+
+class XmlUpload(BaseModel):
+    xml: str  # conteúdo XML como string
+
+
+@admin.post("/recebimento/xml/parse")
+async def admin_xml_parse(body: XmlUpload, _: dict = Depends(require_admin)):
+    """Parse de XML NF-e: extrai itens, EAN, qtd comercial vs tributável, detecta fardos."""
+    try:
+        parsed = parse_nfe_xml(body.xml)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    # Sugere match com produtos do PDV pelo EAN ou descrição
+    if config.pdv_configured:
+        try:
+            produtos = await fetch_produtos()
+            ean_idx: dict[str, dict] = {}
+            for p in produtos:
+                ean = str(p.get("codigoEAN") or "").strip()
+                if ean:
+                    ean_idx[ean] = p
+            for it in parsed["itens"]:
+                ean = it.get("ean_com") or it.get("ean_trib")
+                match = ean_idx.get(ean) if ean else None
+                it["pdv_match"] = {
+                    "found": bool(match),
+                    "codigo": str(match.get("codigo")) if match else None,
+                    "descricao": str(match.get("descricaoCupom")) if match else None,
+                    "unidade": str(match.get("unidade")) if match else None,
+                }
+        except Exception:
+            pass
+
+    return parsed
+
+
+@admin.post("/recebimento/xml/save")
+async def admin_xml_save(body: dict, _: dict = Depends(require_admin)):
+    """Salva um recebimento parseado para conferência posterior."""
+    parsed = body.get("parsed") or {}
+    recv = {
+        "id": str(uuid.uuid4()),
+        "chave_nfe": parsed.get("header", {}).get("chave"),
+        "numero": parsed.get("header", {}).get("numero"),
+        "nome_emit": parsed.get("header", {}).get("nome_emit"),
+        "cnpj_emit": parsed.get("header", {}).get("cnpj_emit"),
+        "valor_total": parsed.get("header", {}).get("valor_total"),
+        "itens": parsed.get("itens", []),
+        "status": "aguardando_conferencia",
+        "created_at": now_iso(),
+        "conferencia": None,
+    }
+    await db.recebimentos.insert_one(recv)
+    recv.pop("_id", None)
+    return recv
+
+
+@admin.get("/recebimento")
+async def admin_recv_list(_: dict = Depends(require_admin)):
+    docs = await db.recebimentos.find({}, {"_id": 0}).sort("created_at", -1).to_list(100)
+    return {"data": docs}
+
+
+@admin.get("/recebimento/{recv_id}")
+async def admin_recv_get(recv_id: str, _: dict = Depends(require_admin)):
+    doc = await db.recebimentos.find_one({"id": recv_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Recebimento não encontrado")
+    return doc
+
+
+@admin.post("/recebimento/{recv_id}/conferir")
+async def admin_recv_conferir(recv_id: str, body: dict, _: dict = Depends(require_admin)):
+    """Conferência cega: conferente digitou os itens recebidos. Compara com NF-e."""
+    recv = await db.recebimentos.find_one({"id": recv_id}, {"_id": 0})
+    if not recv:
+        raise HTTPException(status_code=404, detail="Recebimento não encontrado")
+
+    conferido_raw = body.get("conferido") or []
+    # Normaliza
+    conferido = [
+        {
+            "codigo": c.get("codigo") or c.get("ean") or c.get("descricao"),
+            "ean": c.get("ean"),
+            "descricao": c.get("descricao"),
+            "qtd": float(c.get("qtd") or 0),
+        }
+        for c in conferido_raw
+    ]
+    esperado = [
+        {
+            "codigo": it.get("pdv_match", {}).get("codigo") or it.get("codigo_fornec") or it.get("ean_com") or it.get("descricao"),
+            "ean": it.get("ean_com"),
+            "descricao": it.get("descricao"),
+            "qtd": it.get("qtd_unidades_total") or it.get("qtd_com") or 0,
+        }
+        for it in recv.get("itens", [])
+    ]
+    relatorio = comparar_conferencia(esperado, conferido)
+    await db.recebimentos.update_one(
+        {"id": recv_id},
+        {"$set": {
+            "status": "conferido",
+            "conferencia": {
+                "by": body.get("conferente") or "?",
+                "at": now_iso(),
+                "relatorio": relatorio,
+            },
+        }},
+    )
+    return relatorio
+
+
+# ===================================================================
+# FASE 3 — Cotações multifornecedor (link público por fornecedor)
+# ===================================================================
+class CotacaoItemIn(BaseModel):
+    pdv_product_id: str
+    name: str
+    quantidade: int = 1
+    unidade: str = "un"
+
+
+class CotacaoIn(BaseModel):
+    title: str
+    description: Optional[str] = None
+    deadline: Optional[str] = None
+    items: list[CotacaoItemIn]
+    supplier_ids: list[str] = []  # IDs do PDV
+    supplier_names: list[str] = []  # nomes para criar token público
+
+
+def _generate_cotacao_token() -> str:
+    return uuid.uuid4().hex[:24]
+
+
+@admin.post("/cotacoes")
+async def cotacao_create(body: CotacaoIn, _: dict = Depends(require_admin)):
+    cot_id = uuid.uuid4().hex[:12]
+    # Para cada fornecedor cria um token único de preenchimento
+    suppliers = []
+    for idx, name in enumerate(body.supplier_names):
+        suppliers.append({
+            "id": str(body.supplier_ids[idx]) if idx < len(body.supplier_ids) else None,
+            "name": name,
+            "token": _generate_cotacao_token(),
+            "submitted_at": None,
+            "responses": [],  # [{product_id, unit_price, brand_offered, notes}]
+        })
+
+    doc = {
+        "id": cot_id,
+        "title": body.title,
+        "description": body.description,
+        "deadline": body.deadline,
+        "status": "aberta",
+        "items": [it.model_dump() for it in body.items],
+        "suppliers": suppliers,
+        "created_at": now_iso(),
+    }
+    await db.cotacoes.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@admin.get("/cotacoes")
+async def cotacao_list(_: dict = Depends(require_admin)):
+    docs = await db.cotacoes.find({}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return {"data": docs}
+
+
+@admin.get("/cotacoes/{cot_id}")
+async def cotacao_get(cot_id: str, _: dict = Depends(require_admin)):
+    doc = await db.cotacoes.find_one({"id": cot_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Cotação não encontrada")
+    return doc
+
+
+@admin.get("/cotacoes/{cot_id}/comparar")
+async def cotacao_comparar(cot_id: str, _: dict = Depends(require_admin)):
+    """Compara os preços enviados pelos fornecedores item a item."""
+    doc = await db.cotacoes.find_one({"id": cot_id}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Cotação não encontrada")
+
+    items = doc.get("items", [])
+    suppliers = doc.get("suppliers", [])
+    matrix = []
+    for it in items:
+        row = {
+            "pdv_product_id": it["pdv_product_id"],
+            "name": it["name"],
+            "quantidade": it["quantidade"],
+            "unidade": it.get("unidade", "un"),
+            "prices": {},
+            "best": None,
+        }
+        cheapest = None
+        for s in suppliers:
+            resp = next((r for r in s.get("responses", []) if str(r.get("product_id")) == str(it["pdv_product_id"])), None)
+            if resp and resp.get("unit_price"):
+                price = float(resp["unit_price"])
+                row["prices"][s["name"]] = {
+                    "unit_price": price,
+                    "brand": resp.get("brand_offered"),
+                    "notes": resp.get("notes"),
+                    "total": price * int(it["quantidade"]),
+                }
+                if cheapest is None or price < cheapest[1]:
+                    cheapest = (s["name"], price)
+        if cheapest:
+            row["best"] = {"supplier": cheapest[0], "unit_price": cheapest[1]}
+        matrix.append(row)
+
+    return {
+        "id": cot_id,
+        "title": doc["title"],
+        "items": matrix,
+        "suppliers_summary": [
+            {
+                "name": s["name"],
+                "submitted": bool(s.get("submitted_at")),
+                "items_quoted": len(s.get("responses", [])),
+                "total_estimado": sum(
+                    float(r.get("unit_price") or 0) * int(next((it["quantidade"] for it in items if str(it["pdv_product_id"]) == str(r.get("product_id"))), 0))
+                    for r in s.get("responses", [])
+                ),
+            }
+            for s in suppliers
+        ],
+    }
+
+
+# ============ ROTAS PÚBLICAS PARA FORNECEDORES (sem auth, com token) ============
+@api.get("/cotacao/{token}")
+async def cotacao_public_get(token: str):
+    doc = await db.cotacoes.find_one(
+        {"suppliers.token": token},
+        {"_id": 0},
+    )
+    if not doc:
+        raise HTTPException(status_code=404, detail="Cotação não encontrada ou link expirado")
+    supplier = next((s for s in doc.get("suppliers", []) if s.get("token") == token), None)
+    return {
+        "id": doc["id"],
+        "title": doc["title"],
+        "description": doc.get("description"),
+        "deadline": doc.get("deadline"),
+        "items": doc["items"],
+        "supplier": {"name": supplier["name"] if supplier else "Fornecedor"} if supplier else None,
+        "already_submitted": bool(supplier and supplier.get("submitted_at")),
+        "previous_responses": (supplier.get("responses") if supplier else []) or [],
+    }
+
+
+class CotacaoResponseIn(BaseModel):
+    responses: list[dict]  # [{product_id, unit_price, brand_offered?, notes?}]
+    contact_name: Optional[str] = None
+    contact_phone: Optional[str] = None
+
+
+@api.post("/cotacao/{token}")
+async def cotacao_public_submit(token: str, body: CotacaoResponseIn):
+    doc = await db.cotacoes.find_one({"suppliers.token": token}, {"_id": 0})
+    if not doc:
+        raise HTTPException(status_code=404, detail="Cotação não encontrada")
+    # Atualiza o supplier específico
+    await db.cotacoes.update_one(
+        {"id": doc["id"], "suppliers.token": token},
+        {"$set": {
+            "suppliers.$.responses": body.responses,
+            "suppliers.$.submitted_at": now_iso(),
+            "suppliers.$.contact_name": body.contact_name,
+            "suppliers.$.contact_phone": body.contact_phone,
+        }},
+    )
+    return {"ok": True, "message": "Resposta recebida. Obrigado!"}
+
+
+# ===================================================================
+# FASE 4 — Suporte balança / PLU (peso variável)
+# ===================================================================
+@api.get("/products/by-ean/{ean}")
+async def product_by_ean(ean: str):
+    """Resolve EAN. Aceita EAN-13 padrão OU EAN de balança (2NNNNN PESO C).
+    Formato balança: 2[5-dígitos PLU][5-dígitos peso em gramas][1-dígito check]
+    """
+    if config.pdv_configured:
+        produtos = await fetch_produtos()
+        price_map = await fetch_price_map()
+
+        # Tenta EAN exato
+        for p in produtos:
+            if str(p.get("codigoEAN") or "") == ean:
+                cod = str(p.get("codigo") or "")
+                return {
+                    "data": map_produto(p, regular_price=price_map.get(cod, 0), stock=0).model_dump(),
+                    "type": "padrao",
+                }
+
+        # Tenta como EAN de balança (começa com 2 e tem 13 dígitos)
+        if len(ean) == 13 and ean.startswith("2"):
+            plu = ean[1:6]
+            peso_g = int(ean[7:12]) if ean[7:12].isdigit() else 0
+            # busca pelo PLU = código do produto
+            for p in produtos:
+                if str(p.get("codigo") or "") == plu.lstrip("0"):
+                    cod = str(p.get("codigo") or "")
+                    base_price = price_map.get(cod, 0)
+                    return {
+                        "data": map_produto(p, regular_price=base_price, stock=0).model_dump(),
+                        "type": "balanca",
+                        "peso_kg": peso_g / 1000,
+                        "valor_calculado": round(base_price * (peso_g / 1000), 2),
+                    }
+
+    raise HTTPException(status_code=404, detail="EAN não encontrado")
+
+
+
 app.include_router(api)
 app.include_router(admin)
 

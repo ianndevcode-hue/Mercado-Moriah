@@ -1,0 +1,50 @@
+{
+  "summary": "ITERATION 4 — Backend 100% verde (9/9 pytest pass em test_iteration4.py). Validado: catálogo agora retorna TODOS os 39 produtos do PDV (incluindo sem preço) com source='pdv'; include_no_price=false filtra para 18; /api/categories retorna 13 categorias com product_count contando todos os produtos da categoria. Fase 2 (Recebimento NF-e): /api/admin/recebimento/xml/parse com XML do fardo (uCom=FD, qCom=10, uTrib=UN, qTrib=60) detecta corretamente tipo_embalagem='fardo', fator_conversao=6.0, qtd_unidades_total=60; XML inválido => 400; save/list/conferir flow funciona e relatório traz {ok, divergentes, faltando, nao_esperados, resumo.acertos_pct}. Fase 3 (Cotações): /api/admin/cotacoes cria com tokens únicos por fornecedor; /api/admin/cotacoes/{id}/comparar entrega matriz item-a-item com 'best' por menor preço; rota pública GET/POST /api/cotacao/{token} funciona SEM auth e marca already_submitted=true após envio; token inválido => 404. /api/products/by-ean/{ean} resolve EAN do PDV. Frontend app cliente (mobile 390x844): home carrega logo branca em badge verde no header (testID 'tab-home' OK); produtos sem preço mostram 'Sob consulta · Pergunte na loja' em vez de R$ 0; aba Categorias mostra TODAS as 13 (Bidcoito 0 produtos, Cerveja 0, etc. — sem mais filtragem). Página pública /cotacao/{token} carrega corretamente, mostra título da cotação, nome do fornecedor, lista de produtos e form de preenchimento sem login (sem erros de console). PROBLEMAS CRÍTICOS DETECTADOS NO FRONTEND ADMIN: (1) /admin/recebimento e /admin/cotacoes lançam 'Uncaught Error: Attempted to navigate before mounting the Root Layout component' a partir de src/admin-shell.tsx:47 — useEffect chama router.replace antes do RootLayout montar quando navega-se direto via URL. (2) Layout do produto na tela pública /cotacao/{token} mobile renderiza o nome do produto em coluna estreita demais, com uma letra por linha (issue de flex/width).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "/cotacao/[token] (público mobile)", "issue": "Nome do produto na lista 'Produtos para cotar' renderiza uma letra por linha (ex: 'C\\no\\nc\\na'). Coluna do nome está com width insuficiente / flex incorreto. Em /app/frontend/app/cotacao/[token].tsx verificar o estilo do título do produto (precisa flex:1 ou minWidth) versus a coluna 'Preço unit. (R$)'.", "testID": "n/a", "priority": "HIGH"},
+      {"component": "AdminShell logo Image", "issue": "Image usa style.resizeMode (deprecated). Mover para prop resizeMode. Reference: /app/frontend/src/admin-shell.tsx:69.", "testID": "n/a", "priority": "LOW"}
+    ],
+    "integration_issues": [
+      {"flow": "Admin → Recebimento NF-e (URL direta)", "issue": "Acessar /admin/recebimento direto (sem passar por dashboard) gera 'Uncaught Error: Attempted to navigate before mounting the Root Layout component' em src/admin-shell.tsx:47 useEffect → router.replace('/admin/login'). Mesma falha em /admin/cotacoes (AdminCotacoes) e provavelmente em todas as telas do admin quando user não está logado e a URL é acessada diretamente. Não bloqueia o fluxo via dashboard, mas torna links públicos das telas admin inutilizáveis e gera 'red error overlay' no dev. Fix sugerido: usar useRootNavigationState() para aguardar o root ficar pronto OU usar <Redirect href='/admin/login'/> dentro do render quando !token, em vez de router.replace dentro de useEffect.", "affected_testIDs": ["AdminRecebimento", "AdminCotacoes"]}
+    ],
+    "design_issues": [
+      {"screen": "/cotacao/[token]", "issues": ["Nome do produto comprimido em coluna de ~10px no mobile — texto vira coluna vertical (1 letra/linha). Ajustar flex no row de items."]}
+    ],
+    "react_native_issues": [
+      {"component": "Image (src/admin-shell.tsx:69)", "issue": "style.resizeMode é deprecated no RN 0.76+/SDK 54. Mover para a prop resizeMode='contain'. Reference: /app/frontend/src/admin-shell.tsx:69"},
+      {"component": "Versões expo/expo-font/expo-router fora do esperado", "issue": "expo 54.0.34 (esperado ~54.0.35), expo-font 14.0.11 (~14.0.12), expo-router 6.0.23 (~6.0.24). Rodar `yarn expo install --check` ou atualizar manualmente. Reference: /var/log/supervisor/expo.err.log"}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration4.py",
+    "/app/test_reports/pytest/iteration4_results.xml"
+  ],
+  "action_items": [
+    "CRÍTICO Frontend: Corrigir src/admin-shell.tsx:45-54 — o redirect via router.replace dentro de useEffect dispara antes do RootLayout montar quando o usuário entra direto em /admin/recebimento ou /admin/cotacoes. Opção 1: substituir por `if (!getAdminToken()) return <Redirect href='/admin/login'/>;` antes de retornar a View. Opção 2: usar `useRootNavigationState()` e só chamar router.replace quando rootState?.key existir. Fix se aplica a todas as telas admin renderizando o shell.",
+    "ALTA Frontend: Corrigir layout do nome do produto em /app/frontend/app/cotacao/[token].tsx — na lista 'Produtos para cotar' o texto do nome aparece 1 letra por linha no mobile. Provavelmente faltando flex:1 ou width no container do nome (ou competindo com colunas 'Preço unit.' / 'Marca'). Ver screenshot /tmp/cotacao_public.png.",
+    "MENOR Frontend: Migrar Image style.resizeMode -> props.resizeMode em src/admin-shell.tsx:69 (e qualquer outro Image com mesmo padrão). Aviso persistente desde iter 2.",
+    "MENOR Frontend: Atualizar pacotes Expo conforme yarn expo install --check (expo, expo-font, expo-router)."
+  ],
+  "critical_code_review_comments": [
+    "src/admin-shell.tsx:45-54 — useEffect chama router.replace antes do RootLayout montar; é um padrão problemático no Expo Router. Toda tela admin sofre o mesmo problema (AdminRecebimento, AdminCotacoes, AdminProdutos etc.) — mas só foi visível agora porque as novas rotas iteração 4 abrem direto via URL (Recebimento e Cotações).",
+    "server.py:1110-1111 — _generate_cotacao_token() usa uuid.uuid4().hex[:24] — token de 24 chars hex (12 bytes) tem entropia razoável mas perdeu 4 chars do uuid. Considerar usar secrets.token_urlsafe(16) para melhor entropia e URL-safety.",
+    "server.py:1213-1231 (GET público /api/cotacao/{token}): não há rate-limit. Recomendo adicionar slowapi ou checagem de IP — o token vaza em logs/URL e pode ser brute-forçado.",
+    "server.py:1049-1088 (admin_recv_conferir) — comparação de itens usa string key por codigo OR ean OR descricao. Se NF-e tem codigo_fornec e o conferente digitar EAN, vão para chaves diferentes e tudo vai p/ 'faltando'/'nao_esperados'. Considerar criar índice multi-chave (codigo + ean) e match cruzado.",
+    "nfe_parser.py:90 — qTrib = qCom quando qTrib==0 — pode mascarar NF-e mal-formada onde qTrib é ausente; logar warning quando isso acontece.",
+    "server.py:43-45 — CORS allow_origins='*' com allow_credentials=true é configuração inválida segundo spec do CORS (browser ignora credentials). Para produção, listar origins explícitos."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration4.py (NOVO: 9 testes para iteração 4)"
+  ],
+  "success_rate": {"backend": "100% (9/9)", "frontend": "~70% (cliente OK + público cotação OK; admin/recebimento e admin/cotacoes quebram com erro de navegação)"},
+  "seed_data_creation": "Via pytest: 1 recebimento NF-e (chave NFe35260512345678901234550010000001231234567890) e 1 cotação 'TEST_cotacao_iter4' com 2 fornecedores (A e B) e respostas preenchidas. Via curl no teste UI: 1 cotação 'TEST_UI' com fornecedor 'Forn UI Test'.",
+  "retest_needed": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend: 9/9 testes verdes em /app/backend/tests/test_iteration4.py (pytest -v ~3.5s). PDV LEGAL real responde 39 produtos / 13 grupos / 18 preços. JWT admin em admin@moriahmercado.com / Moriah@2026. Quando re-testar frontend admin: o bug do AdminShell (admin-shell.tsx:47) precisa estar corrigido — usar Redirect ou useRootNavigationState — senão /admin/recebimento e /admin/cotacoes não carregam. O screenshot /tmp/cotacao_public.png mostra o layout quebrado do nome do produto na rota pública.",
+  "rca_of_issue": "BUG #1 (NÃO CORRIGIDO — fora do escopo de fix do testing agent): AdminShell em src/admin-shell.tsx:45-54 monta com useEffect que verifica token e chama router.replace('/admin/login') quando ausente. Em Expo Router 6, useEffect roda no primeiro render do componente filho, mas Root Layout (app/_layout.tsx) ainda não terminou seu primeiro render quando a URL alvo é uma rota profunda direto (/admin/recebimento). Resultado: assertIsReady falha → 'Attempted to navigate before mounting the Root Layout component'. Reprodução: abrir https://payment-portal-419.preview.emergentagent.com/admin/recebimento ou /admin/cotacoes em aba anônima (sem token). Stack trace aponta para src/admin-shell.tsx:47 (router.replace) e :38 (AdminShell). Fix recomendado: substituir useEffect por render-time guard => `if (!getAdminToken()) return <Redirect href='/admin/login'/>;` antes do return principal. Alternativa: `const rootState = useRootNavigationState(); if (!rootState?.key) return null;` antes de invocar router.replace. BUG #2: layout do nome do produto em /cotacao/[token] mostra texto verticalizado uma letra por linha — provavelmente faltando flex:1 ou width:'auto' no Text/View que envolve o nome (style colidindo com row de colunas)."
+}

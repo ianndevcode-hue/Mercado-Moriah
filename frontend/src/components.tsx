@@ -9,20 +9,58 @@ import { useStore } from "@/src/store";
 
 const PLACEHOLDER = "https://images.unsplash.com/photo-1604719312566-8912e9227c6a?w=400";
 
-export function MoriahLogo({ size = 36 }: { size?: number }) {
+export function MoriahLogo({ size = 36, variant = "green" }: { size?: number; variant?: "green" | "white" }) {
+  const src =
+    variant === "white"
+      ? require("../assets/images/moriah_logo_white.png")
+      : require("../assets/images/moriah_logo.png");
   return (
     <Image
-      source={require("../assets/images/moriah_logo.png")}
-      style={{ width: size, height: size * (395 / 512), resizeMode: "contain" }}
+      source={src}
+      style={{ width: size, height: size * (603 / 783), resizeMode: "contain" }}
       accessibilityLabel="Moriah Mercado"
     />
   );
 }
 
+export function MoriahBrandMark({ size = 56 }: { size?: number }) {
+  // Logo branca centralizada num círculo verde — usado em destaques
+  return (
+    <View style={[markStyles.wrap, { width: size, height: size, borderRadius: size / 2 }]}>
+      <Image
+        source={require("../assets/images/moriah_logo_white.png")}
+        style={{ width: size * 0.78, height: size * 0.78 * (603 / 783), resizeMode: "contain" }}
+      />
+    </View>
+  );
+}
+
+const markStyles = StyleSheet.create({
+  wrap: {
+    backgroundColor: colors.primary,
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
+  },
+});
+
 export function PriceBlock({ product, compact = false }: { product: Product; compact?: boolean }) {
   const { isClubMember } = useStore();
   const hasClub = product.club_price != null && product.club_price < product.regular_price;
   const effective = isClubMember && hasClub ? product.club_price! : product.regular_price;
+  const noPrice = !product.regular_price || product.regular_price <= 0;
+
+  if (noPrice) {
+    return (
+      <View>
+        <Text style={[priceStyles.price, compact && { fontSize: 14 }, { color: colors.textSecondary, fontWeight: "700" }]}>
+          Sob consulta
+        </Text>
+        <Text style={{ fontSize: 10, color: colors.textHint }}>Pergunte na loja</Text>
+      </View>
+    );
+  }
+
   return (
     <View>
       {hasClub && (

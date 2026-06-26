@@ -74,7 +74,7 @@ export default function HomeScreen() {
       <View style={styles.header}>
         <View style={styles.headerRow}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <MoriahLogo size={36} />
+            <MoriahLogo size={56} variant="white" />
             <View>
               <Text style={styles.brand}>Mercado Moriah</Text>
               <Text style={styles.brandSub}>{isClubMember ? "Clube Moriah ✓" : "Frescor & Economia"}</Text>

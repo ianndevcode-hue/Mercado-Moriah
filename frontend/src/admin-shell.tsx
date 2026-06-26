@@ -26,6 +26,8 @@ const NAV: Array<{ key: NavKey; label: string; icon: any; path: string }> = [
   { key: "classes", label: "Classes", icon: "layers-outline", path: "/admin/classes" },
   { key: "tabela_preco", label: "Tabela de Preço", icon: "cash-outline", path: "/admin/tabela_preco" },
   { key: "estoque", label: "Estoque", icon: "cube-outline", path: "/admin/estoque" },
+  { key: "recebimento", label: "Recebimento NF-e", icon: "document-text-outline", path: "/admin/recebimento" },
+  { key: "cotacoes", label: "Cotações", icon: "calculator-outline", path: "/admin/cotacoes" },
   { key: "fornecedores", label: "Fornecedores", icon: "business-outline", path: "/admin/fornecedores" },
   { key: "clientes", label: "Clientes", icon: "people-outline", path: "/admin/clientes" },
   { key: "filiais", label: "Filiais", icon: "storefront-outline", path: "/admin/filiais" },
