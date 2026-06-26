@@ -36,6 +36,11 @@ export default function ProfileScreen() {
             <Pressable testID="profile-club-terms-link" onPress={() => router.push("/club-terms")}>
               <Text style={styles.linkText}>Conheça o regulamento do Clube Moriah →</Text>
             </Pressable>
+            <Pressable testID="profile-conferencia-anon-link" onPress={() => router.push("/conferencia")}>
+              <Text style={[styles.linkText, { color: colors.textSecondary, fontSize: fontSize.small }]}>
+                Sou funcionário · Acessar Conferência →
+              </Text>
+            </Pressable>
           </View>
         </View>
       </SafeAreaView>
@@ -104,6 +109,19 @@ export default function ProfileScreen() {
             <View style={{ flex: 1 }}>
               <Text style={styles.actionLabel}>Clube Moriah</Text>
               <Text style={styles.actionMeta}>Regulamento e benefícios</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={colors.textHint} />
+          </Pressable>
+          <View style={styles.sep} />
+          <Pressable
+            testID="profile-conferencia-link"
+            onPress={() => router.push("/conferencia")}
+            style={styles.actionRow}
+          >
+            <Ionicons name="shield-checkmark-outline" size={22} color={colors.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.actionLabel}>Conferência de Recebimento</Text>
+              <Text style={styles.actionMeta}>Apenas funcionários — confira NF-e recebidas</Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={colors.textHint} />
           </Pressable>

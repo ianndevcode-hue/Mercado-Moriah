@@ -2,8 +2,8 @@
 import React, { ReactNode, useEffect, useState } from "react";
 import { Image, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter, useSegments } from "expo-router";
-import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
+import { Redirect, useRouter, useSegments } from "expo-router";
+import { colors, fontSize, radii, spacing } from "@/src/theme";
 import { adminApi, getAdminToken, setAdminToken } from "@/src/admin-api";
 
 type NavKey =
@@ -41,17 +41,27 @@ export function AdminShell({ children, title }: { children: ReactNode; title: st
   const { width } = useWindowDimensions();
   const isDesktop = width >= 1024;
   const [user, setUser] = useState<{ email: string } | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const hasToken = !!getAdminToken();
 
   useEffect(() => {
-    if (!getAdminToken()) {
-      router.replace("/admin/login");
-      return;
-    }
+    if (!hasToken) return;
     adminApi
       .me()
-      .then((u) => setUser({ email: u.email }))
-      .catch(() => router.replace("/admin/login"));
-  }, [router]);
+      .then((u) => {
+        setUser({ email: u.email });
+        setAuthReady(true);
+      })
+      .catch(() => {
+        setAdminToken(null);
+        setAuthReady(true);
+      });
+  }, [hasToken]);
+
+  // Não bate em router.replace dentro de useEffect — usa Redirect em renderização
+  if (!hasToken) {
+    return <Redirect href="/admin/login" />;
+  }
 
   const currentPath = "/" + segments.join("/");
   const logout = () => {
@@ -66,7 +76,8 @@ export function AdminShell({ children, title }: { children: ReactNode; title: st
         <View style={styles.sidebarHead}>
           <Image
             source={require("../assets/images/moriah_logo.png")}
-            style={{ width: 36, height: 28, resizeMode: "contain" }}
+            style={{ width: 36, height: 28 }}
+            resizeMode="contain"
           />
           <View>
             <Text style={styles.sidebarBrand}>Moriah ADM</Text>

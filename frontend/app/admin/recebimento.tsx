@@ -1,13 +1,37 @@
-// Recebimento NF-e — Upload XML + Parsing + Conferência cega
-import React, { useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+// Recebimento NF-e — Upload XML + Parsing + Decisões + Conferência cega
+import React, { useMemo, useState } from "react";
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { AdminShell } from "@/src/admin-shell";
-import { adminApi } from "@/src/admin-api";
+import { getAdminToken } from "@/src/admin-api";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
-import { formatBRL } from "@/src/api";
+import { formatBRL, API_BASE } from "@/src/api";
 
-type Step = "upload" | "review" | "blind" | "compare";
+type Step = "upload" | "review" | "decisoes" | "blind" | "compare";
+
+type Decisao = {
+  decisao: "individual" | "conjunto";
+  unidades_por_fardo: string;
+  vende_em: "unidade" | "fardo";
+  estoca_em: "unidade" | "fardo";
+};
+
+const adminFetch = async (path: string, init: RequestInit = {}) => {
+  const headers: any = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${getAdminToken() || ""}`,
+    ...(init.headers || {}),
+  };
+  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
+  const text = await res.text();
+  let j: any = {};
+  try { j = text ? JSON.parse(text) : {}; } catch { j = { detail: text }; }
+  if (!res.ok) throw new Error(j.detail || `HTTP ${res.status}`);
+  return j;
+};
+
+const itemKey = (it: any, idx: number) =>
+  String(it?.pdv_match?.codigo || it?.codigo_fornec || it?.ean_com || idx);
 
 export default function AdminRecebimento() {
   const [step, setStep] = useState<Step>("upload");
@@ -19,22 +43,39 @@ export default function AdminRecebimento() {
   const [conferido, setConferido] = useState<Record<string, string>>({});
   const [conferente, setConferente] = useState("");
   const [relatorio, setRelatorio] = useState<any>(null);
+  const [decisoes, setDecisoes] = useState<Record<string, Decisao>>({});
+
+  // Itens que precisam de decisão (qty > 1 OR detectado como fardo OR duvida)
+  const itensComDecisao = useMemo(() => {
+    if (!parsed) return [];
+    return (parsed.itens || []).filter((it: any) => {
+      const qty = Number(it.qtd_com || 0);
+      return qty > 1 || it.tipo_embalagem === "fardo" || it.tipo_embalagem === "caixa" || it.tipo_embalagem === "duvida";
+    });
+  }, [parsed]);
 
   const onParse = async () => {
     setErr(null);
     setBusy(true);
     try {
-      const p = await fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL?.replace(/\/$/, "")}/api/admin/recebimento/xml/parse`, {
+      const j = await adminFetch(`/admin/recebimento/xml/parse`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${(typeof localStorage !== "undefined" && localStorage.getItem("moriah.admin.token")) || ""}`,
-        },
         body: JSON.stringify({ xml }),
       });
-      const j = await p.json();
-      if (!p.ok) throw new Error(j.detail || "Erro");
       setParsed(j);
+      // Pré-popula decisões com base na heurística do parser
+      const initDec: Record<string, Decisao> = {};
+      (j.itens || []).forEach((it: any, idx: number) => {
+        const k = itemKey(it, idx);
+        const isFardo = it.tipo_embalagem === "fardo" || it.tipo_embalagem === "caixa";
+        initDec[k] = {
+          decisao: isFardo ? "conjunto" : "individual",
+          unidades_por_fardo: isFardo ? String(Math.round(it.fator_conversao || 1)) : "1",
+          vende_em: "unidade",
+          estoca_em: isFardo ? "fardo" : "unidade",
+        };
+      });
+      setDecisoes(initDec);
       setStep("review");
     } catch (e: any) {
       setErr(e?.message || "Falha ao processar XML.");
@@ -51,19 +92,50 @@ export default function AdminRecebimento() {
   const onSave = async () => {
     setBusy(true);
     try {
-      const r = await fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL?.replace(/\/$/, "")}/api/admin/recebimento/xml/save`, {
+      const j = await adminFetch(`/admin/recebimento/xml/save`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${(typeof localStorage !== "undefined" && localStorage.getItem("moriah.admin.token")) || ""}`,
-        },
         body: JSON.stringify({ parsed }),
       });
-      const j = await r.json();
       setRecvId(j.id);
-      setStep("blind");
+      // Se houver itens com decisão pendente, vai para a tela de decisões
+      if (itensComDecisao.length > 0) {
+        setStep("decisoes");
+      } else {
+        setStep("blind");
+      }
     } catch (e: any) {
       setErr(e?.message || "Falha ao salvar.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onSaveDecisoes = async () => {
+    if (!recvId) return;
+    setBusy(true);
+    try {
+      const payload = {
+        decisoes: (parsed?.itens || []).map((it: any, idx: number) => {
+          const k = itemKey(it, idx);
+          const d = decisoes[k];
+          return {
+            codigo: k,
+            decisao: d?.decisao || "individual",
+            unidades_por_fardo: d?.decisao === "conjunto" ? parseInt(d?.unidades_por_fardo || "1", 10) || 1 : 1,
+            vende_em: d?.vende_em || "unidade",
+            estoca_em: d?.estoca_em || "unidade",
+          };
+        }),
+      };
+      const j = await adminFetch(`/admin/recebimento/${recvId}/decisoes`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      // Atualiza o parsed com os novos qtd_unidades_total
+      setParsed((p: any) => p ? { ...p, itens: j.itens } : p);
+      setStep("blind");
+    } catch (e: any) {
+      setErr(e?.message || "Falha ao salvar decisões.");
     } finally {
       setBusy(false);
     }
@@ -73,18 +145,22 @@ export default function AdminRecebimento() {
     if (!recvId) return;
     setBusy(true);
     try {
-      const conf = Object.entries(conferido)
-        .filter(([, v]) => v && parseFloat(v) > 0)
-        .map(([key, v]) => ({ codigo: key, qtd: parseFloat(v) }));
-      const r = await fetch(`${process.env.EXPO_PUBLIC_BACKEND_URL?.replace(/\/$/, "")}/api/admin/recebimento/${recvId}/conferir`, {
+      const conf: any[] = [];
+      Object.entries(conferido).forEach(([key, v]) => {
+        if (!v) return;
+        const qty = parseFloat(v);
+        if (!(qty > 0)) return;
+        const d = decisoes[key];
+        const isConjunto = d?.decisao === "conjunto";
+        const upf = isConjunto ? parseInt(d?.unidades_por_fardo || "1", 10) || 1 : 1;
+        // Se está contando fardos, multiplica para virar unidades (consistente com qtd_unidades_total no backend)
+        const qtyUnidades = isConjunto && d?.estoca_em === "fardo" ? qty * upf : qty;
+        conf.push({ codigo: key, qtd: qtyUnidades });
+      });
+      const j = await adminFetch(`/admin/recebimento/${recvId}/conferir`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${(typeof localStorage !== "undefined" && localStorage.getItem("moriah.admin.token")) || ""}`,
-        },
         body: JSON.stringify({ conferido: conf, conferente }),
       });
-      const j = await r.json();
       setRelatorio(j);
       setStep("compare");
     } catch (e: any) {
@@ -94,6 +170,27 @@ export default function AdminRecebimento() {
     }
   };
 
+  const setDec = (k: string, patch: Partial<Decisao>) => {
+    setDecisoes((d) => ({ ...d, [k]: { ...d[k], ...patch } }));
+  };
+
+  const bulkSet = (decisao: "individual" | "conjunto") => {
+    setDecisoes((cur) => {
+      const next: Record<string, Decisao> = { ...cur };
+      itensComDecisao.forEach((it: any, idx: number) => {
+        const k = itemKey(it, idx);
+        const fator = Math.max(1, Math.round(it.fator_conversao || 1));
+        next[k] = {
+          decisao,
+          unidades_por_fardo: decisao === "conjunto" ? String(fator) : "1",
+          vende_em: cur[k]?.vende_em || "unidade",
+          estoca_em: decisao === "conjunto" ? "fardo" : "unidade",
+        };
+      });
+      return next;
+    });
+  };
+
   return (
     <AdminShell title="Recebimento NF-e + Conferência Cega">
       {/* Stepper */}
@@ -101,6 +198,7 @@ export default function AdminRecebimento() {
         {[
           { k: "upload", l: "Upload XML" },
           { k: "review", l: "Revisar Itens" },
+          { k: "decisoes", l: "Individual/Conjunto" },
           { k: "blind", l: "Conferência Cega" },
           { k: "compare", l: "Resultado" },
         ].map((s, i) => (
@@ -109,7 +207,7 @@ export default function AdminRecebimento() {
               <Text style={[styles.stepNum, step === s.k && { color: colors.white }]}>{i + 1}</Text>
             </View>
             <Text style={[styles.stepLabel, step === s.k && { fontWeight: "800", color: colors.primaryDark }]}>{s.l}</Text>
-            {i < 3 && <View style={styles.stepLine} />}
+            {i < 4 && <View style={styles.stepLine} />}
           </View>
         ))}
       </View>
@@ -219,7 +317,143 @@ export default function AdminRecebimento() {
             </Pressable>
             <Pressable testID="recv-save-btn" onPress={busy ? undefined : onSave} style={[styles.btn, { flex: 1 }, busy && { opacity: 0.5 }]}>
               <Ionicons name="checkmark-circle" size={18} color={colors.white} />
-              <Text style={styles.btnText}>{busy ? "Salvando..." : "Iniciar Conferência Cega →"}</Text>
+              <Text style={styles.btnText}>
+                {busy
+                  ? "Salvando..."
+                  : itensComDecisao.length > 0
+                  ? `Próximo: marcar individual/conjunto (${itensComDecisao.length}) →`
+                  : "Iniciar Conferência Cega →"}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+
+      {step === "decisoes" && parsed && (
+        <View style={{ gap: spacing.md }}>
+          <View style={styles.warnBanner}>
+            <Ionicons name="bulb-outline" size={20} color={colors.accent} />
+            <Text style={{ color: colors.textPrimary, flex: 1, fontWeight: "600" }}>
+              Marque cada item como <Text style={{ fontWeight: "800" }}>individual</Text> ou{" "}
+              <Text style={{ fontWeight: "800" }}>conjunto (fardo)</Text>. Itens em fardo precisam informar quantas unidades cabem.
+            </Text>
+          </View>
+
+          <View style={styles.bulkBar}>
+            <Text style={{ color: colors.textSecondary, fontWeight: "700" }}>Aplicar em lote:</Text>
+            <Pressable testID="dec-bulk-individual" onPress={() => bulkSet("individual")} style={styles.bulkBtn}>
+              <Ionicons name="cube-outline" size={14} color={colors.primaryDark} />
+              <Text style={styles.bulkBtnText}>Tudo Individual</Text>
+            </Pressable>
+            <Pressable testID="dec-bulk-conjunto" onPress={() => bulkSet("conjunto")} style={styles.bulkBtn}>
+              <Ionicons name="apps-outline" size={14} color={colors.primaryDark} />
+              <Text style={styles.bulkBtnText}>Tudo Conjunto</Text>
+            </Pressable>
+          </View>
+
+          <View style={styles.card}>
+            <Text style={styles.cardTitle}>Itens que precisam de decisão ({itensComDecisao.length})</Text>
+            {itensComDecisao.length === 0 && (
+              <Text style={{ color: colors.textSecondary }}>
+                Nenhum item ambíguo. Todos serão tratados como individuais.
+              </Text>
+            )}
+            {itensComDecisao.map((it: any, idx: number) => {
+              const k = itemKey(it, idx);
+              const d = decisoes[k] || {
+                decisao: "individual",
+                unidades_por_fardo: "1",
+                vende_em: "unidade",
+                estoca_em: "unidade",
+              };
+              const isConjunto = d.decisao === "conjunto";
+              return (
+                <View key={k} style={styles.decRow}>
+                  <View style={{ flex: 1, gap: 4 }}>
+                    <Text style={styles.itemName} numberOfLines={2}>{it.descricao}</Text>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                      <Tag color={colors.textSecondary}>{Number(it.qtd_com)} {it.un_com}</Tag>
+                      {it.tipo_embalagem === "fardo" && <Tag color={colors.accent}>Sugestão: FARDO</Tag>}
+                      {it.tipo_embalagem === "duvida" && <Tag color={colors.savings}>NF não confiável</Tag>}
+                      {it.fator_conversao > 1 && (
+                        <Tag color={colors.primaryDark}>NF: 1 {it.un_com} = {Math.round(it.fator_conversao)} {it.un_trib}</Tag>
+                      )}
+                    </View>
+                  </View>
+
+                  <View style={styles.decControls}>
+                    <View style={styles.toggleRow}>
+                      <Pressable
+                        testID={`dec-ind-${idx}`}
+                        onPress={() => setDec(k, { decisao: "individual", unidades_por_fardo: "1", estoca_em: "unidade" })}
+                        style={[styles.togglePill, !isConjunto && styles.togglePillActive]}
+                      >
+                        <Ionicons name="cube-outline" size={14} color={!isConjunto ? colors.white : colors.textSecondary} />
+                        <Text style={[styles.toggleText, !isConjunto && { color: colors.white }]}>Individual</Text>
+                      </Pressable>
+                      <Pressable
+                        testID={`dec-conj-${idx}`}
+                        onPress={() => setDec(k, {
+                          decisao: "conjunto",
+                          unidades_por_fardo: d.unidades_por_fardo === "1" ? String(Math.max(2, Math.round(it.fator_conversao || 2))) : d.unidades_por_fardo,
+                          estoca_em: "fardo",
+                        })}
+                        style={[styles.togglePill, isConjunto && styles.togglePillActive]}
+                      >
+                        <Ionicons name="apps-outline" size={14} color={isConjunto ? colors.white : colors.textSecondary} />
+                        <Text style={[styles.toggleText, isConjunto && { color: colors.white }]}>Conjunto/Fardo</Text>
+                      </Pressable>
+                    </View>
+
+                    {isConjunto && (
+                      <View style={styles.upfRow}>
+                        <Text style={styles.labelSmall}>Unid. por fardo:</Text>
+                        <TextInput
+                          testID={`dec-upf-${idx}`}
+                          value={d.unidades_por_fardo}
+                          onChangeText={(v) => setDec(k, { unidades_por_fardo: v.replace(/[^0-9]/g, "") })}
+                          keyboardType="numeric"
+                          placeholder="12"
+                          placeholderTextColor={colors.textHint}
+                          style={styles.upfInput}
+                        />
+                      </View>
+                    )}
+
+                    <View style={styles.salesRow}>
+                      <Text style={styles.labelSmall}>Vende em:</Text>
+                      <View style={{ flexDirection: "row", gap: 4 }}>
+                        <Pressable
+                          onPress={() => setDec(k, { vende_em: "unidade" })}
+                          style={[styles.chip, d.vende_em === "unidade" && styles.chipActive]}
+                        >
+                          <Text style={[styles.chipText, d.vende_em === "unidade" && { color: colors.white }]}>Unidade</Text>
+                        </Pressable>
+                        <Pressable
+                          onPress={() => setDec(k, { vende_em: "fardo" })}
+                          style={[styles.chip, d.vende_em === "fardo" && styles.chipActive]}
+                        >
+                          <Text style={[styles.chipText, d.vende_em === "fardo" && { color: colors.white }]}>Fardo</Text>
+                        </Pressable>
+                      </View>
+                    </View>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+
+          <View style={{ flexDirection: "row", gap: 12 }}>
+            <Pressable onPress={() => setStep("review")} style={styles.btnOutline}>
+              <Text style={styles.btnOutlineText}>Voltar</Text>
+            </Pressable>
+            <Pressable
+              testID="recv-decisoes-save"
+              onPress={busy ? undefined : onSaveDecisoes}
+              style={[styles.btn, { flex: 1 }, busy && { opacity: 0.5 }]}
+            >
+              <Ionicons name="checkmark-done" size={18} color={colors.white} />
+              <Text style={styles.btnText}>{busy ? "Salvando..." : "Salvar decisões e iniciar conferência →"}</Text>
             </Pressable>
           </View>
         </View>
@@ -230,8 +464,8 @@ export default function AdminRecebimento() {
           <View style={styles.warnBanner}>
             <Ionicons name="eye-off" size={20} color={colors.accent} />
             <Text style={{ color: colors.textPrimary, flex: 1, fontWeight: "600" }}>
-              CONFERÊNCIA CEGA: digite a quantidade de unidades que VOCÊ contou, sem olhar a NF-e.
-              O sistema vai comparar com o esperado e mostrar divergências.
+              CONFERÊNCIA CEGA: digite a quantidade <Text style={{ fontWeight: "800" }}>real</Text> que VOCÊ contou de cada item, sem olhar a NF-e.
+              Para itens em conjunto, informe a unidade indicada (fardo ou unidade conforme decidido).
             </Text>
           </View>
           <View style={{ marginTop: spacing.md, gap: 6 }}>
@@ -247,29 +481,40 @@ export default function AdminRecebimento() {
           </View>
 
           {parsed.itens.map((it: any, idx: number) => {
-            const key = String(it.pdv_match?.codigo || it.codigo_fornec || it.ean_com || idx);
+            const k = itemKey(it, idx);
+            const d = decisoes[k];
+            const isConjunto = d?.decisao === "conjunto";
+            const upf = isConjunto ? parseInt(d?.unidades_por_fardo || "1", 10) : 1;
+            const unidadeContagem = isConjunto && (d?.estoca_em === "fardo")
+              ? `fardo${upf > 1 ? ` (×${upf} ${it.un_trib})` : ""}`
+              : (it.un_trib || "un");
             return (
-              <View key={key} style={styles.blindRow}>
+              <View key={k} style={styles.blindRow}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.itemName} numberOfLines={2}>{it.descricao}</Text>
-                  <Text style={styles.itemUnit}>Esperado: oculto · Cód: {it.pdv_match?.codigo || it.codigo_fornec} · EAN: {it.ean_com || "—"}</Text>
+                  <Text style={styles.itemUnit}>
+                    Esperado: oculto · {isConjunto ? "CONJUNTO" : "INDIVIDUAL"} · Cód: {it.pdv_match?.codigo || it.codigo_fornec} · EAN: {it.ean_com || "—"}
+                  </Text>
                 </View>
                 <TextInput
                   testID={`conf-qty-${idx}`}
-                  value={conferido[key] || ""}
-                  onChangeText={(v) => setConferido((c) => ({ ...c, [key]: v.replace(/[^\d.]/g, "") }))}
+                  value={conferido[k] || ""}
+                  onChangeText={(v) => setConferido((c) => ({ ...c, [k]: v.replace(/[^\d.]/g, "") }))}
                   keyboardType="numeric"
                   placeholder="0"
                   placeholderTextColor={colors.textHint}
                   style={styles.qtyInput}
                 />
-                <Text style={styles.qtyUnit}>{it.un_trib || "un"}</Text>
+                <Text style={styles.qtyUnit}>{unidadeContagem}</Text>
               </View>
             );
           })}
 
           <View style={{ flexDirection: "row", gap: 12, marginTop: spacing.md }}>
-            <Pressable onPress={() => setStep("review")} style={styles.btnOutline}>
+            <Pressable
+              onPress={() => setStep(itensComDecisao.length > 0 ? "decisoes" : "review")}
+              style={styles.btnOutline}
+            >
               <Text style={styles.btnOutlineText}>Voltar</Text>
             </Pressable>
             <Pressable
@@ -342,7 +587,7 @@ export default function AdminRecebimento() {
           <Pressable
             testID="recv-new"
             onPress={() => {
-              setXml(""); setParsed(null); setRecvId(null); setConferido({}); setRelatorio(null); setStep("upload");
+              setXml(""); setParsed(null); setRecvId(null); setConferido({}); setRelatorio(null); setDecisoes({}); setStep("upload");
             }}
             style={styles.btn}
           >
@@ -403,4 +648,22 @@ const styles = StyleSheet.create({
 
   warnBanner: { flexDirection: "row", gap: 10, alignItems: "center", backgroundColor: "#FEF7E0", padding: spacing.md, borderRadius: radii.md, borderLeftWidth: 4, borderLeftColor: colors.accent },
   errBox: { flexDirection: "row", gap: 8, alignItems: "center", backgroundColor: "#FEF2F2", padding: spacing.md, borderRadius: radii.md, marginBottom: spacing.md },
+
+  // Decisões individual/conjunto
+  bulkBar: { flexDirection: "row", alignItems: "center", gap: 10, backgroundColor: colors.white, padding: spacing.md, borderRadius: radii.md, ...shadow.card, flexWrap: "wrap" },
+  bulkBtn: { flexDirection: "row", gap: 6, alignItems: "center", paddingHorizontal: 12, paddingVertical: 8, borderRadius: radii.pill, borderWidth: 1.5, borderColor: colors.primaryDark, backgroundColor: colors.primaryLight },
+  bulkBtnText: { color: colors.primaryDark, fontWeight: "800", fontSize: 12 },
+  decRow: { flexDirection: "row", gap: 12, paddingVertical: spacing.md, borderTopWidth: 1, borderColor: colors.divider, alignItems: "flex-start", flexWrap: "wrap" },
+  decControls: { gap: 8, minWidth: 280 },
+  toggleRow: { flexDirection: "row", gap: 6 },
+  togglePill: { flexDirection: "row", gap: 6, alignItems: "center", paddingHorizontal: 14, paddingVertical: 8, borderRadius: radii.pill, borderWidth: 1.5, borderColor: colors.divider, backgroundColor: colors.white },
+  togglePillActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  toggleText: { color: colors.textSecondary, fontWeight: "700", fontSize: 12 },
+  upfRow: { flexDirection: "row", gap: 8, alignItems: "center" },
+  upfInput: { width: 70, backgroundColor: colors.white, borderRadius: radii.md, borderWidth: 2, borderColor: colors.accent, paddingHorizontal: 10, paddingVertical: 6, fontSize: 16, fontWeight: "800", color: colors.textPrimary, textAlign: "center" },
+  salesRow: { flexDirection: "row", gap: 8, alignItems: "center", flexWrap: "wrap" },
+  labelSmall: { color: colors.textSecondary, fontSize: 11, fontWeight: "700" },
+  chip: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: radii.pill, borderWidth: 1, borderColor: colors.divider, backgroundColor: colors.white },
+  chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
+  chipText: { fontSize: 11, color: colors.textSecondary, fontWeight: "700" },
 });

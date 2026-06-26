@@ -1,6 +1,6 @@
 // Página PÚBLICA para fornecedor preencher cotação (sem login, com token)
 import React, { useEffect, useState } from "react";
-import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useLocalSearchParams } from "expo-router";
 import { colors, fontSize, radii, shadow, spacing } from "@/src/theme";
@@ -8,6 +8,8 @@ import { API_BASE, formatBRL } from "@/src/api";
 
 export default function CotacaoPublica() {
   const { token } = useLocalSearchParams<{ token: string }>();
+  const { width } = useWindowDimensions();
+  const isWide = width >= 720;
   const [cot, setCot] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
@@ -122,7 +124,7 @@ export default function CotacaoPublica() {
   return (
     <ScrollView style={styles.root} contentContainerStyle={{ padding: spacing.xl, maxWidth: 900, alignSelf: "center", width: "100%" }}>
       <View style={styles.header}>
-        <Image source={require("../../assets/images/moriah_logo.png")} style={{ width: 56, height: 43, resizeMode: "contain" }} />
+        <Image source={require("../../assets/images/moriah_logo.png")} style={{ width: 56, height: 43 }} resizeMode="contain" />
         <View style={{ flex: 1 }}>
           <Text style={styles.brandText}>Mercado Moriah</Text>
           <Text style={{ color: colors.textSecondary, fontSize: 12 }}>Solicitação de Cotação</Text>
@@ -183,12 +185,12 @@ export default function CotacaoPublica() {
             ? parseFloat(resp.unit_price.replace(",", ".")) * (it.quantidade || 1)
             : 0;
           return (
-            <View key={pid} style={styles.itemRow}>
-              <View style={{ flex: 2 }}>
+            <View key={pid} style={[styles.itemRow, !isWide && { flexDirection: "column", alignItems: "stretch", gap: 8 }]}>
+              <View style={{ flex: isWide ? 2 : undefined, minWidth: 180 }}>
                 <Text style={styles.itemName}>{it.name}</Text>
                 <Text style={styles.itemMeta}>Quantidade desejada: {it.quantidade} {it.unidade}</Text>
               </View>
-              <View style={{ width: 130 }}>
+              <View style={[isWide ? { width: 130 } : { width: "100%" }]}>
                 <Text style={styles.label}>Preço unit. (R$)</Text>
                 <TextInput
                   testID={`cot-price-${idx}`}
@@ -200,7 +202,7 @@ export default function CotacaoPublica() {
                   style={styles.input}
                 />
               </View>
-              <View style={{ width: 140 }}>
+              <View style={[isWide ? { width: 140 } : { width: "100%" }]}>
                 <Text style={styles.label}>Marca ofertada</Text>
                 <TextInput
                   testID={`cot-brand-${idx}`}
@@ -211,11 +213,17 @@ export default function CotacaoPublica() {
                   style={styles.input}
                 />
               </View>
-              <View style={{ width: 110, alignItems: "flex-end", paddingTop: 18 }}>
+              <View
+                style={[
+                  isWide
+                    ? { width: 110, alignItems: "flex-end", paddingTop: 18 }
+                    : { width: "100%", flexDirection: "row", justifyContent: "space-between", paddingTop: 4 },
+                ]}
+              >
+                <Text style={{ color: colors.textHint, fontSize: 11 }}>Total</Text>
                 <Text style={{ color: total > 0 ? colors.primaryDark : colors.textHint, fontWeight: "800" }}>
                   {total > 0 ? formatBRL(total) : "—"}
                 </Text>
-                <Text style={{ color: colors.textHint, fontSize: 11 }}>Total</Text>
               </View>
             </View>
           );

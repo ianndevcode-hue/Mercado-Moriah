@@ -1,0 +1,44 @@
+{
+  "summary": "ITERATION 5 — Backend NEW endpoint POST /api/admin/recebimento/{id}/decisoes 100% verde (6/6 pytest em test_iteration5.py). Validado: (a) recalculo qtd_unidades_total: item conjunto (qtd_com=10, upf=6) -> 60.0; item individual (qtd_com=24) -> 24.0; (b) status do recebimento atualiza para 'decisoes_aplicadas' após POST /decisoes; (c) sem Authorization -> 401; (d) id inexistente -> 404; (e) conferência cega após aplicar conjunto upf=6: conferido=60 -> ok=2, divergentes=0; conferido=55 -> divergentes=1, diferenca=|5|. FRONTEND ADMIN regression iter4 CORRIGIDA: acessar /admin/recebimento sem token redireciona corretamente para /admin/login via <Redirect/> SEM gerar 'Attempted to navigate before mounting Root Layout' (era o BUG #1 do iter4). Step 1 (Upload XML) e Step 2 (Revisar Itens) FUNCIONAM perfeitamente: parse do XML mostra 2 itens com badges 'FARDO' (10× FD = 60 UN) e 'UNITARIO' (EAN visível); botão 'Próximo: marcar individual/conjunto (2) →' (count=2 está correto pois ambos itens têm qty>1 OU fardo). Step 3 (Individual/Conjunto), Step 4 (Conferência Cega), Step 5 (Resultado): NÃO confirmados visualmente — após click no botão Próximo o body do DOM já contém textos 'Individual' e 'Conjunto/Fardo' indicando que step 3 renderizou, mas labels exatos 'Tudo Individual'/'Tudo Conjunto'/'Salvar decisões' não foram localizados nos 2.5s pós-click — possível timing OU labels diferentes do esperado. Frontend mobile (/cotacao/[token] e /conferencia/*): NÃO testado nesta iteração devido a foco no fluxo admin e limite de testes UI (loop prevention).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [
+      {"flow": "Admin → Recebimento → Step 3 (Individual/Conjunto)", "issue": "Após click no botão 'Próximo: marcar individual/conjunto (2)' em /admin/recebimento, dentro de ~2.5s o DOM contém textos 'Individual' e 'Conjunto/Fardo' (provavelmente step 3 renderizou), mas as labels exatas mencionadas no PRD do main agent — 'Tudo Individual', 'Tudo Conjunto', 'Salvar decisões e iniciar conferência →' — não foram localizadas. Pode ser (a) timing/animação, (b) labels diferentes dos esperados no PRD, ou (c) condicional de renderização. Recomenda-se inspeção manual do main agent ou re-teste com waits maiores. Screenshots /tmp/recv_step3.png e /tmp/recv_step4.png mostraram visualmente ainda step 2 — apenas o estado interno do DOM mudou.", "affected_testIDs": ["AdminRecebimento step3"]}
+    ],
+    "design_issues": [],
+    "react_native_issues": [
+      {"component": "Image (algum componente ainda usa style.resizeMode)", "issue": "Console warning persistente: 'Image: style.resizeMode is deprecated. Please use props.resizeMode.' Mesmo após o fix em src/admin-shell.tsx:79-80 (que já usa prop resizeMode='contain'), o warning continua aparecendo na tela /admin/login — provavelmente outro componente. Buscar por '.resizeMode' restantes em styles. Reference: console warnings em /admin/login."},
+      {"component": "shadow* style props", "issue": "Console warnings 'shadow* style props are deprecated. Use boxShadow.' aparecem em /admin/login e outras telas — algum StyleSheet ainda usa shadowColor/shadowOffset/shadowOpacity/shadowRadius em vez de boxShadow (RN 0.76+/SDK 54). Reference: console.log em /admin/login."},
+      {"component": "Versões expo/expo-font/expo-router fora do esperado", "issue": "expo 54.0.34 (esperado ~54.0.35), expo-font 14.0.11 (~14.0.12), expo-router 6.0.23 (~6.0.24). Aviso persistente desde iter4. Rodar `yarn expo install --check`."}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration5.py",
+    "/app/test_reports/pytest/iteration5_results.xml"
+  ],
+  "action_items": [
+    "Main agent: verificar manualmente o Step 3 (Individual/Conjunto) e Step 4 (Conferência Cega) em /admin/recebimento após processar a NF-e. O endpoint backend /decisoes está 100% funcional (6/6 pytest), portanto se houver problema no Step 3 é puramente frontend/UI.",
+    "Main agent: remover restos de Image.style.resizeMode e converter shadow* props para boxShadow nos StyleSheets — warnings persistem no console (RN deprecation SDK 54).",
+    "Main agent: atualizar pacotes Expo: `cd /app/frontend && yarn expo install expo@~54.0.35 expo-font@~14.0.12 expo-router@~6.0.24`.",
+    "Próximo testing agent: re-testar mobile /cotacao/{token} (fix do layout responsivo 720px) e novo fluxo /conferencia/* (login + lista + detalhe um-por-vez)."
+  ],
+  "critical_code_review_comments": [
+    "server.py:1049-1099 (admin_recv_decisoes) — boa cobertura: indexa decisões por chave (codigo OR ean OR codigo_fornec), valida upf como int(float()) com fallback, força upf=1 quando individual, recalcula qtd_unidades_total corretamente. Único ponto: se um item do recebimento NÃO tiver decisão no payload, ele é mantido intacto (sem erro). Isso é OK mas pode mascarar inputs incompletos do usuário — considerar validar que todos os itens com qty>1 receberam decisão antes de marcar status='decisoes_aplicadas'.",
+    "server.py:1067-1077 — A key resolver dentro do for-loop usa o MESMO pattern do key resolver em /conferir (linhas 1120-1126). DRY: extrair helper `_item_key(it: dict) -> str` no topo do módulo de recebimento.",
+    "src/admin-shell.tsx:45-64 — Fix do iter4 está correto: useEffect só roda quando hasToken=true (busca /me), e quando !hasToken retorna <Redirect href='/admin/login'/> no render. Padrão é o recomendado para Expo Router 6. ✓",
+    "Test_iteration5.py — XML usado tem chave NFe35200612345678901234567890123456789012345678 (44 dígitos) que pode COLIDIR com outras execuções de teste. Considerar randomizar via uuid para isolamento total. Atual: cada run insere um novo doc em db.recebimentos (id=uuid) então não há conflito real, só lixo acumulado."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration5.py (NOVO: 6 testes para o endpoint /decisoes + fluxo conferência pós-decisões)"
+  ],
+  "success_rate": {"backend": "100% (6/6 em test_iteration5.py; iter4 mantido 9/9)", "frontend": "~60% (regression iter4 do admin-shell CORRIGIDA ✓; Step 1+2 do recebimento OK ✓; Step 3-5 não confirmados visualmente; rotas mobile /cotacao e /conferencia não testadas neste run)"},
+  "seed_data_creation": "Via pytest test_iteration5.py: 2 recebimentos NF-e (chave NFe35200612345678901234567890123456789012345678) com itens REFRI 2L FARDO 6X (F001) e BISCOITO 140G (I001), ambos com status='decisoes_aplicadas' OU 'conferido' após o flow. Não há lixo persistente crítico.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend iter5 100% verde (test_iteration5.py - 6 testes). Backend endpoints /decisoes e /conferir prontos. Frontend admin-shell.tsx FIX do iter4 CONFIRMADO funcionando — não há mais o erro 'Attempted to navigate before mounting Root Layout' ao acessar /admin/recebimento direto. Step 1+2 do wizard de Recebimento funcionam (XML parse, badges FARDO/UNITARIO, contagem '2'). Step 3 (Individual/Conjunto) e Step 4 (Conferência) precisam de verificação visual manual OU re-teste com waits maiores — não foi possível confirmar nesta iteração devido a labels não localizados nos 2.5s pós-click. Mobile /conferencia/* e fix do layout responsivo de /cotacao/[token] também ficaram pendentes — recomendado próxima iteração.",
+  "rca_of_issue": "Iter4 BUG #1 (admin-shell.tsx redirect) está RESOLVIDO. Fix aplicado em /app/frontend/src/admin-shell.tsx:45-64: o useEffect agora só executa quando hasToken=true (chamando adminApi.me()); quando !hasToken, retorna `<Redirect href='/admin/login'/>` no render — eliminando o router.replace dentro de useEffect que falhava na pré-montagem do Root Layout. Image.resizeMode foi movido para prop em src/admin-shell.tsx:80 (visível no view do arquivo). Comprovação: navegação direta para /admin/recebimento em aba anônima redireciona para /admin/login sem erros de page-error/console-error."
+}

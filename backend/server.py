@@ -1046,6 +1046,59 @@ async def admin_recv_get(recv_id: str, _: dict = Depends(require_admin)):
     return doc
 
 
+@admin.post("/recebimento/{recv_id}/decisoes")
+async def admin_recv_decisoes(recv_id: str, body: dict, _: dict = Depends(require_admin)):
+    """Salva decisões 'individual ou conjunto' por item.
+    
+    body: {
+      decisoes: [
+        { codigo: "...", decisao: "individual"|"conjunto", unidades_por_fardo: int, vende_em: "unidade"|"fardo", estoca_em: "unidade"|"fardo" }
+      ]
+    }
+    Recalcula qtd_unidades_total de cada item conforme a decisão e atualiza no recebimento.
+    """
+    recv = await db.recebimentos.find_one({"id": recv_id}, {"_id": 0})
+    if not recv:
+        raise HTTPException(status_code=404, detail="Recebimento não encontrado")
+    decisoes = body.get("decisoes") or []
+    dec_idx: dict[str, dict] = {}
+    for d in decisoes:
+        key = str(d.get("codigo") or d.get("ean") or "")
+        if key:
+            dec_idx[key] = d
+    itens_atualizados = []
+    for it in recv.get("itens", []):
+        key = str(
+            it.get("pdv_match", {}).get("codigo")
+            or it.get("codigo_fornec")
+            or it.get("ean_com")
+            or ""
+        )
+        dec = dec_idx.get(key)
+        if dec:
+            decisao = (dec.get("decisao") or "").lower()
+            try:
+                upf = int(float(dec.get("unidades_por_fardo") or 1))
+            except (ValueError, TypeError):
+                upf = 1
+            it["decisao_embalagem"] = decisao
+            it["unidades_por_fardo"] = upf if decisao == "conjunto" and upf > 0 else 1
+            it["vende_em"] = (dec.get("vende_em") or "unidade").lower()
+            it["estoca_em"] = (dec.get("estoca_em") or "unidade").lower()
+            # Recalcula qtd_unidades_total se conjunto e usuário informou upf
+            if decisao == "conjunto" and upf > 0:
+                it["qtd_unidades_total"] = float(it.get("qtd_com") or 0) * upf
+            elif decisao == "individual":
+                it["qtd_unidades_total"] = float(it.get("qtd_com") or 0)
+            it["decisao_at"] = now_iso()
+        itens_atualizados.append(it)
+    await db.recebimentos.update_one(
+        {"id": recv_id},
+        {"$set": {"itens": itens_atualizados, "status": "decisoes_aplicadas"}},
+    )
+    return {"ok": True, "itens": itens_atualizados, "total": len(itens_atualizados)}
+
+
 @admin.post("/recebimento/{recv_id}/conferir")
 async def admin_recv_conferir(recv_id: str, body: dict, _: dict = Depends(require_admin)):
     """Conferência cega: conferente digitou os itens recebidos. Compara com NF-e."""
