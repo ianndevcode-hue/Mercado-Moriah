@@ -19,6 +19,26 @@ const CATEGORY_ICONS: Record<string, any> = {
   congelados: "snow-outline",
 };
 
+function iconForCategory(cat: { id: string; name: string }): any {
+  if (CATEGORY_ICONS[cat.id]) return CATEGORY_ICONS[cat.id];
+  const n = (cat.name || "").toLowerCase();
+  if (n.includes("agua") || n.includes("água")) return "water-outline";
+  if (n.includes("refrig") || n.includes("suco")) return "wine-outline";
+  if (n.includes("cerveja") || n.includes("bebida")) return "beer-outline";
+  if (n.includes("biscoit") || n.includes("bidcoit") || n.includes("salgad") || n.includes("doces"))
+    return "fast-food-outline";
+  if (n.includes("chocolate") || n.includes("bombom")) return "ice-cream-outline";
+  if (n.includes("queijo") || n.includes("lacticinio") || n.includes("laticinio")) return "egg-outline";
+  if (n.includes("higien")) return "rose-outline";
+  if (n.includes("limpeza")) return "sparkles-outline";
+  if (n.includes("merceari") || n.includes("matin")) return "basket-outline";
+  if (n.includes("padari") || n.includes("pão")) return "cafe-outline";
+  if (n.includes("frio") || n.includes("congel")) return "snow-outline";
+  if (n.includes("carne") || n.includes("açoug") || n.includes("acoug")) return "restaurant-outline";
+  if (n.includes("horti") || n.includes("fruta") || n.includes("verdura")) return "leaf-outline";
+  return "pricetag-outline";
+}
+
 export default function CategoriesScreen() {
   const router = useRouter();
   const { categories, products, loading, reload } = useCatalog();
@@ -47,7 +67,7 @@ export default function CategoriesScreen() {
             >
               <View style={styles.iconBox}>
                 <Ionicons
-                  name={CATEGORY_ICONS[item.id] || "pricetag-outline"}
+                  name={iconForCategory(item)}
                   size={32}
                   color={colors.primaryDark}
                 />

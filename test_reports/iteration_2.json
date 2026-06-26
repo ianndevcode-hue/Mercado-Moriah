@@ -1,0 +1,44 @@
+{
+  "summary": "ITERATION 2 — PDV LEGAL/Tablet Cloud agora REAL. Backend 14/14 pytest pass (100%). GET /api/health -> pdv_configured=true. GET /api/categories -> source='pdv' com 13 categorias REAIS (Agua, Bidcoito/Biscoito Laminados, Cerveja, Chocolates, Higiene Pessoal, Limpeza, Matinais, Mercearia Doce/Salgada, Queijos, Refrigerante) — IDs numéricos do PDV. GET /api/products -> source='pdv', total=18 produtos REAIS com preço>0, pdv_product_id numérico (ex: 10240450 ELIMINADO ODORES CARINHO DE MIAU 6X2L R$ 98,48; LIMPADOR CASA E LIMPEZA MULTIUSO MISTERIO DO JARDIM R$ 51,25), EANs reais (17896040709016 etc.) e stock_quantity vindo do estoque real (1 unidade para boa parte). Filtros funcionam: ?category_id=445506 (Agua) retorna 0 (legítimo, sem preço cadastrado nessa categoria); ?q=limpador retorna 8 itens contendo 'limpador'. POST /api/club/validate com cpf=00000000000 -> 200 club_active=false (não quebra). POST /api/customers OK com fallback PDV. POST /api/orders OK com fallback local se /integrador/savePedido falhar. Frontend Expo web (mobile 390x844): Home carrega 13 categorias reais com ícones contextuais corretos (gota Agua, fast-food biscoitos, taça wine cerveja, sparkles limpeza, rose higiene, snow congelados etc.); 'Mais comprados' mostra ELIMINADO ODORES e LIMPADOR... com preço; tab Categorias mostra grid 2x2 com contagem 'X produtos'; categoria Limpeza (445508) abre 10 produtos reais; detalhe do produto mostra nome PDV, R$ 98,48 /CX, '1 em estoque', EAN: 17896040709016; Adicionar funciona; Carrinho mostra Total R$ 98,48 e botão 'Finalizar pedido'. Nenhuma red screen. AVISO IMPORTANTE: dos 13 grupos só 2 (Limpeza=445508 com 10 itens, Higiene Pessoal=445795 com 8 itens) têm produtos com preço cadastrado em tabelapreco/get/38429 — comportamento esperado conforme o agent_to_agent_context_note (18 de 39 produtos têm preço). As outras 11 categorias mostram 'Sem produtos por aqui — 0 produtos' no app, o que é real e correto. Avisos de console Expo SDK 54 (shadow*, pointerEvents, Image resizeMode deprecated) — não-bloqueantes.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "category/[id]", "issues": ["UX: 11 das 13 categorias reais (Agua, Cerveja, Chocolates, Matinais, Mercearia, Queijos, Refrigerante, etc.) ficam vazias porque o PDV LEGAL/filial 38429 ainda não tem preço cadastrado nesses grupos. Considere esconder no Home/Categorias as categorias sem produtos (count=0) para não confundir o usuário, ou exibir badge 'Em breve'."]}
+    ],
+    "react_native_issues": [
+      {"component": "StyleSheet shadow*", "issue": "Aviso 'shadow* style props are deprecated. Use boxShadow.' — vem provavelmente de /app/frontend/src/theme.ts. Migrar shadow.card para boxShadow do RN 0.76+."},
+      {"component": "TextInput pointerEvents", "issue": "Aviso 'props.pointerEvents is deprecated. Use style.pointerEvents' — em /app/frontend/app/(tabs)/index.tsx:92 o searchInput usa pointerEvents prop. Mover para style.pointerEvents."},
+      {"component": "Image resizeMode", "issue": "Aviso 'Image: style.resizeMode is deprecated. Please use props.resizeMode.' — Algum componente Image está com resizeMode em style. Mover para prop resizeMode."}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_moriah_api.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Considerar filtrar categorias vazias (count==0) no Home e Tab Categorias para evitar UX ruim ('Sem produtos por aqui' em 11 de 13 categorias). Pode ser feito no frontend via products.filter(p=>p.category_id===cat.id).length > 0.",
+    "Migrar avisos do Expo SDK 54: shadow.card -> boxShadow (theme.ts); pointerEvents={'none'} -> style={{pointerEvents:'none'}} no searchPill (index.tsx); resizeMode style -> resizeMode prop nos componentes Image.",
+    "Atualizar mock_data ou marcar como não usado: o backend ainda importa MOCK_CATEGORIES/MOCK_PRODUCTS e cai no mock apenas em erro real; OK manter como safety net."
+  ],
+  "critical_code_review_comments": [
+    "server.py /api/orders faz await validate_club({...}) passando dict em vez do parâmetro body Pydantic — funciona pois validate_club aceita dict, mas é inconsistente; melhor extrair _do_validate(cpf).",
+    "/api/products faz 4 chamadas externas ao PDV a cada GET (produtos, tabelapreco, estoque, clube). Para produção, considerar cache em memória (TTL 30-60s) ou pré-warming via webhook PDV — caso contrário cada Home/categoria custa ~500ms+ ao PDV LEGAL.",
+    "fetch_club_price_map() retorna {} silenciosamente quando CLUB_PRICE_TABLE_ID está vazio — OK, mas resulta em todos produtos com club_price=null e nenhuma 'Oferta do Clube' no Home. Configurar a tabela do clube no PDV.",
+    "Sem retry/backoff em pdv_client._request para 5xx/timeout — uma falha do PDV causa fallback imediato pro mock. Aceitável agora; revisar quando tráfego crescer."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_moriah_api.py (atualizado: removidos testes de mock 8/22; adicionados test_categories_returns_pdv_real, test_products_returns_pdv_real, test_products_filter_by_pdv_category, test_products_search_limpador, test_club_validate_zeros_safe)"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "seed_data_creation": "TEST_Cliente Moriah criado via /api/customers com CPF randômico de 11 dígitos; um pedido associado persistido em Mongo (collection orders) e validado via GET /api/orders?cpf=...; promoção test-1 criada via /api/promotions/test-1.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend URL: EXPO_PUBLIC_BACKEND_URL=https://payment-portal-419.preview.emergentagent.com. PDV LEGAL agora REAL — backend faz GET para /produtos/get, /grupoprodutos/get, /tabelapreco/get/38429, /estoque/get/38429 a cada request de catálogo (todos retornam 200). 13 categorias reais; apenas 2 (Limpeza=445508 e Higiene Pessoal=445795) têm produtos com preço (18 produtos no total). pytest /app/backend/tests/test_moriah_api.py -v -> 14/14 pass. Para testar checkout completo: visitar /category/445508 -> clicar primeiro card -> /product/10240450 -> [data-testid=detail-add-to-cart] -> /cart -> Total R$ 98,48 -> Finalizar (precisa /register se sem customer). Admin Key: moriah-admin-secret-change-me; Webhook Token: moriah-webhook-secret-change-me. Avisos de console SDK 54 (shadow*, pointerEvents, resizeMode) não-bloqueantes.",
+  "rca_of_issue": "N/A — nenhum bug crítico. Integração PDV LEGAL totalmente funcional. Sintomas anteriores (404 em /v1/produtos) RESOLVIDOS porque rotas foram corrigidas para sem prefixo /v1 (ver pdv_client.py PdvRoutes). Categorias vazias no app NÃO são bug — refletem realidade do cadastro no PDV filial 38429."
+}

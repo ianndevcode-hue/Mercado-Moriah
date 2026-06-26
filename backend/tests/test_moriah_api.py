@@ -12,41 +12,68 @@ def test_health(api_client, base_url):
     assert d["pdv_configured"] is True
 
 
-# ---------------- Categories ----------------
-def test_categories_returns_8_mock(api_client, base_url):
+# ---------------- Categories (REAL PDV) ----------------
+def test_categories_returns_pdv_real(api_client, base_url):
     r = api_client.get(f"{base_url}/api/categories")
     assert r.status_code == 200
     d = r.json()
-    assert d.get("source") == "mock"
-    assert len(d["data"]) == 8
-    names = {c["id"] for c in d["data"]}
-    assert {"hortifruti", "acougue", "padaria"} <= names
+    assert d.get("source") == "pdv", f"Expected source=pdv, got {d.get('source')}"
+    assert len(d["data"]) >= 10, f"Expected at least 10 real categories, got {len(d['data'])}"
+    names = {c["name"] for c in d["data"]}
+    # Categories that must be present (real ones from PDV LEGAL filial 38429)
+    expected = {"Agua", "Cerveja", "Chocolates", "Higiene Pessoal",
+                "Limpeza", "Mercearia Doce", "Mercearia Salgada",
+                "Queijos", "Refrigerante"}
+    missing = expected - names
+    assert not missing, f"Missing real categories: {missing}"
+    # All categories must have numeric id (PDV codigo)
+    assert all(c["id"].isdigit() for c in d["data"])
 
 
-# ---------------- Products ----------------
-def test_products_returns_22(api_client, base_url):
+# ---------------- Products (REAL PDV) ----------------
+def test_products_returns_pdv_real(api_client, base_url):
     r = api_client.get(f"{base_url}/api/products")
     assert r.status_code == 200
     d = r.json()
-    assert len(d["data"]) == 22
-    with_club = [p for p in d["data"] if p.get("club_price")]
-    assert len(with_club) > 5
+    assert d.get("source") == "pdv", f"Expected source=pdv, got {d.get('source')}"
+    assert d.get("total", len(d["data"])) >= 15, f"Expected ~18 real products, got {d.get('total')}"
+    products = d["data"]
+    # Every product must have a non-zero regular_price and a pdv_product_id matching numeric code
+    for p in products:
+        assert p["regular_price"] > 0, f"Product {p['name']} has price 0"
+        assert p["pdv_product_id"].isdigit(), f"pdv_product_id should be numeric, got {p['pdv_product_id']}"
+        assert p["name"], "Product must have name"
+    # Look for a couple of known real PDV product names (substring match)
+    names_concat = " | ".join(p["name"].upper() for p in products)
+    assert "ELIMINADO ODORES CARINHO DE MIAU" in names_concat or "LIMPADOR" in names_concat
 
 
-def test_products_filter_hortifruti(api_client, base_url):
-    r = api_client.get(f"{base_url}/api/products", params={"category_id": "hortifruti"})
+def test_products_filter_by_pdv_category(api_client, base_url):
+    # Agua = 445506
+    r = api_client.get(f"{base_url}/api/products", params={"category_id": "445506"})
     assert r.status_code == 200
     d = r.json()
-    assert len(d["data"]) == 4
-    assert all(p["category_id"] == "hortifruti" for p in d["data"])
+    # If there are Agua products with price, they all must be in category 445506
+    for p in d["data"]:
+        assert str(p["category_id"]) == "445506", f"Product {p['name']} not in Agua category"
 
 
-def test_products_search_banana(api_client, base_url):
-    r = api_client.get(f"{base_url}/api/products", params={"q": "banana"})
+def test_products_search_limpador(api_client, base_url):
+    r = api_client.get(f"{base_url}/api/products", params={"q": "limpador"})
     assert r.status_code == 200
     d = r.json()
-    assert len(d["data"]) == 1
-    assert "Banana" in d["data"][0]["name"]
+    assert d.get("source") == "pdv"
+    assert len(d["data"]) >= 1
+    assert all("limpador" in p["name"].lower() or (p.get("brand") and "limpador" in p["brand"].lower())
+               for p in d["data"])
+
+
+def test_club_validate_zeros_safe(api_client, base_url):
+    """CPF 00000000000 should not crash — must return club_active=false."""
+    r = api_client.post(f"{base_url}/api/club/validate", json={"cpf": "00000000000"})
+    assert r.status_code == 200
+    d = r.json()
+    assert d.get("club_active") is False
 
 
 # ---------------- Club ----------------

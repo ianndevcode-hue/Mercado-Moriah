@@ -178,45 +178,76 @@ def only_digits(s: str) -> str:
     return re.sub(r"\D", "", s or "")
 
 
-def map_produto_pdv(p: dict, club_price: Optional[float] = None, stock: Optional[int] = None) -> Product:
+def map_produto_pdv(
+    p: dict,
+    regular_price: float = 0.0,
+    club_price: Optional[float] = None,
+    stock: int = 0,
+) -> Product:
+    """ProdutoDto real do PDV LEGAL -> Product do app."""
     cod = str(p.get("codigo") or p.get("codProduto") or p.get("id") or "")
+    name = str(p.get("descricaoCupom") or p.get("descricaoDetalhada") or p.get("descricao") or "").strip()
     return Product(
         id=cod,
         pdv_product_id=cod,
         sku=str(p.get("codRefExterna") or "") or None,
-        ean=str(p.get("codigoEAN") or p.get("codEAN") or p.get("ean") or "") or None,
-        name=str(p.get("descricaoCupom") or p.get("descricaoDetalhada") or p.get("descricao") or ""),
-        description=str(p.get("descricaoDetalhada") or ""),
+        ean=str(p.get("codigoEAN") or p.get("codEAN") or "") or None,
+        name=name,
+        description=str(p.get("descricaoDetalhada") or name),
         brand=str(p.get("marca") or "") or None,
-        category_id=str(p.get("codGrupo") or p.get("idGrupo") or p.get("nomeGrupo") or "") or None,
+        category_id=str(p.get("codGrupo") or "") or None,
         unit=str(p.get("unidade") or "un"),
-        regular_price=float(p.get("valor") or p.get("preco") or 0),
+        regular_price=regular_price,
         club_price=club_price,
-        stock_quantity=int(stock if stock is not None else (p.get("saldo") or 0)),
-        active=(p.get("status") in ("A", True, "S", 1)) if p.get("status") is not None else True,
-        image_url=p.get("imagem"),
+        stock_quantity=stock,
+        active=bool(p.get("status", True)),
+        image_url=p.get("imagem") or None,
     )
 
 
 def map_grupo_pdv(g: dict) -> Category:
-    return Category(id=str(g.get("codigo") or g.get("id") or ""), name=str(g.get("descricao") or g.get("nome") or ""))
+    """GrupoProdutoDto real do PDV LEGAL -> Category."""
+    return Category(
+        id=str(g.get("codigo") or g.get("id") or ""),
+        name=str(g.get("nome") or g.get("descricao") or ""),
+    )
 
 
-async def fetch_club_price_map() -> dict[str, float]:
-    """Carrega a tabela de preço do clube do PDV LEGAL."""
+async def fetch_price_table(filial: str | int) -> dict[str, float]:
+    """Tabela de preço por filial (codProduto -> valor)."""
     out: dict[str, float] = {}
-    if not config.club_price_table_id:
-        return out
     try:
-        itens = await pdv_get(PdvRoutes.tabela_preco, params={"codTabela": config.club_price_table_id})
+        itens = await pdv_get(PdvRoutes.tabela_preco(filial))
         for it in itens or []:
-            cod = str(it.get("codProduto") or it.get("codigo") or "")
-            val = float(it.get("valor") or it.get("preco") or 0)
+            cod = str(it.get("codProduto") or "")
+            val = float(it.get("valor") or 0)
             if cod and val > 0:
                 out[cod] = val
     except Exception as e:
-        logger.warning("[club] falha ao carregar tabela de preço do clube: %s", e)
+        logger.warning("[catalog] falha tabela preço filial %s: %s", filial, e)
     return out
+
+
+async def fetch_stock_map(filial: str | int) -> dict[str, int]:
+    """Estoque por filial (codProduto -> quantidade)."""
+    out: dict[str, int] = {}
+    try:
+        itens = await pdv_get(PdvRoutes.estoque_por_filial(filial))
+        for it in itens or []:
+            cod = str(it.get("codigo") or "")
+            qty = int(float(it.get("quantidade") or 0))
+            if cod:
+                out[cod] = qty
+    except Exception as e:
+        logger.warning("[catalog] falha estoque filial %s: %s", filial, e)
+    return out
+
+
+async def fetch_club_price_map() -> dict[str, float]:
+    """Carrega a tabela de preço do Clube (filial específica do clube)."""
+    if not config.club_price_table_id:
+        return {}
+    return await fetch_price_table(config.club_price_table_id)
 
 
 def now_iso() -> str:
@@ -246,11 +277,11 @@ async def get_categories():
     if config.pdv_configured:
         try:
             grupos = await pdv_get(PdvRoutes.grupo_produtos)
-            cats = [map_grupo_pdv(g).model_dump() for g in (grupos or [])]
+            cats = [map_grupo_pdv(g).model_dump() for g in (grupos or []) if g.get("ativo", True)]
             if cats:
                 return {"data": cats, "source": "pdv"}
         except Exception as e:
-            logger.warning("[catalog] PDV falhou em /grupoprodutos, usando mock: %s", e)
+            logger.warning("[catalog] PDV falhou em grupoprodutos, usando mock: %s", e)
     return {"data": MOCK_CATEGORIES, "source": "mock"}
 
 
@@ -262,23 +293,40 @@ async def get_products(
 ):
     if config.pdv_configured:
         try:
-            params: dict[str, Any] = {}
-            if q:
-                params["NomeProduto"] = q
-            if category_id:
-                params["NomeGrupo"] = category_id
-            if page:
-                params["Pagina"] = page
-            produtos = await pdv_get(PdvRoutes.produtos, params=params)
-            club_prices = await fetch_club_price_map()
-            out = []
+            produtos = await pdv_get(PdvRoutes.produtos)
+            # Tabela de preços da filial principal (preço regular)
+            price_map = await fetch_price_table(config.pdv_cod_filial)
+            # Estoque por produto na filial
+            stock_map = await fetch_stock_map(config.pdv_cod_filial)
+            # Tabela de preço do Clube (opcional)
+            club_map = await fetch_club_price_map()
+
+            out: list[dict] = []
             for p in produtos or []:
-                cod = str(p.get("codigo") or p.get("codProduto") or "")
-                out.append(map_produto_pdv(p, club_price=club_prices.get(cod)).model_dump())
+                cod = str(p.get("codigo") or "")
+                if not cod:
+                    continue
+                regular = price_map.get(cod, 0.0)
+                club = club_map.get(cod)
+                # Só exibe produtos com preço cadastrado e ativos
+                if regular <= 0 or not p.get("status", True):
+                    continue
+                stock = stock_map.get(cod, 0)
+                prod = map_produto_pdv(p, regular_price=regular, club_price=club, stock=stock).model_dump()
+                out.append(prod)
+
+            # Filtros locais (PDV não suporta filtro em /produtos/get)
+            if category_id:
+                out = [x for x in out if str(x.get("category_id")) == str(category_id)]
+            if q:
+                ql = q.lower()
+                out = [x for x in out if ql in x["name"].lower() or (x.get("brand") and ql in str(x["brand"]).lower())]
+
             if out:
-                return {"data": out, "source": "pdv"}
+                return {"data": out, "source": "pdv", "total": len(out)}
+            logger.info("[catalog] PDV sem produtos com preço cadastrado, usando mock")
         except Exception as e:
-            logger.warning("[catalog] PDV falhou em /produtos, usando mock: %s", e)
+            logger.warning("[catalog] PDV falhou em produtos, usando mock: %s", e)
 
     items = MOCK_PRODUCTS
     if category_id:
@@ -296,7 +344,9 @@ async def get_products(
 # CLIENTE / CLUBE
 # ===================================================================
 async def _pdv_validate_club(cpf: str) -> dict:
-    """Valida no PDV LEGAL se o CPF é membro ativo do clube."""
+    """Valida no PDV LEGAL se o CPF é membro ativo do clube.
+    Busca rápida exige no mínimo 3 caracteres (vamos passar o CPF inteiro).
+    """
     doc = only_digits(cpf)
     if len(doc) != 11:
         return {"club_active": False}
@@ -365,7 +415,7 @@ async def register_customer(body: CustomerIn):
             "endereco": body.address.model_dump() if body.address else None,
         }
         try:
-            saved = await (pdv_put(PdvRoutes.cliente, payload) if pdv_customer_id else pdv_post(PdvRoutes.cliente, payload))
+            saved = await (pdv_put(PdvRoutes.cliente_update, payload) if pdv_customer_id else pdv_post(PdvRoutes.cliente_save, payload))
             if saved:
                 pdv_customer_id = str(saved.get("codigo") or pdv_customer_id or "")
         except Exception as e:
@@ -444,13 +494,17 @@ async def submit_order(body: OrderIn):
     external_order_id = body.external_order_id or _generate_order_id()
     pdv_sale_id: Optional[str] = None
 
-    # Registra venda no PDV LEGAL se configurado
+    # Registra venda no PDV LEGAL via Integrador (pedido externo) se configurado
     if config.pdv_configured:
-        venda_payload = {
-            "codRefExterna": external_order_id,
-            "codFilial": config.pdv_cod_filial,
+        # Estrutura aceita pela rota /integrador/savePedido (pedido externo do app)
+        pedido_payload = {
+            "identificador": external_order_id,
+            "codFilial": int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else config.pdv_cod_filial,
             "codCliente": body.customer_pdv_id,
+            "cpfCliente": only_digits(body.customer_cpf or ""),
             "formaPagamento": body.payment_method,
+            "tipoEntrega": body.delivery_type,
+            "observacao": "Pedido via app Mercado Moriah",
             "itens": [
                 {
                     "sequencia": idx + 1,
@@ -465,10 +519,11 @@ async def submit_order(body: OrderIn):
             ],
         }
         try:
-            res = await pdv_post(PdvRoutes.venda, venda_payload)
-            pdv_sale_id = str(res.get("codigo") or res.get("id") or "") if res else None
+            res = await pdv_post(PdvRoutes.integrador_save_pedido, pedido_payload)
+            pdv_sale_id = str(res.get("codigo") or res.get("id") or res.get("identificador") or external_order_id) if res else external_order_id
+            logger.info("[orders] pedido registrado no PDV: %s", pdv_sale_id)
         except Exception as e:
-            logger.warning("[orders] PDV venda falhou: %s — pedido salvo localmente como pendente.", e)
+            logger.warning("[orders] PDV /integrador/savePedido falhou: %s — pedido salvo localmente.", e)
 
     total = subtotal - club_discount
     order = Order(

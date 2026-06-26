@@ -1,6 +1,9 @@
 """Cliente PDV LEGAL (Tablet Cloud) com cache de token OAuth2 ROPC.
 
-Token expira em ~6h, é renovado automaticamente. Em 401, força refresh e repete.
+ATENÇÃO: As rotas reais da API NÃO usam prefixo `/v1/` (era erro na doc Flutter).
+Documentação oficial: https://api.tabletcloud.com.br/help
+
+Token expira em ~12h, é renovado automaticamente. Em 401, força refresh e repete.
 """
 from __future__ import annotations
 
@@ -66,32 +69,44 @@ async def refresh_token() -> str:
     return await get_token()
 
 
-# ---------------- Rotas oficiais PDV LEGAL ----------------
+# ---------------- Rotas reais (sem prefixo /v1) ----------------
 class PdvRoutes:
-    produtos = "/v1/produtos"
-    grupo_produtos = "/v1/grupoprodutos"
-    classes_produtos = "/v1/classesprodutos"
-    tabela_preco = "/v1/tabelapreco"
-    cliente = "/v1/cliente"
-    promocoes = "/v1/promocoes"
-    venda = "/v1/venda"
-    filial = "/v1/filial"
+    # Catálogo
+    produtos = "/produtos/get"
+    produto_por_id = staticmethod(lambda cod: f"/produtos/get/{cod}")
+    produtos_lista_resumida = staticmethod(lambda pag: f"/produtos/getlistaresumida/{pag}")
+    produtos_save = "/produtos/save"
+    grupo_produtos = "/grupoprodutos/get"
 
-    @staticmethod
-    def cliente_busca_rapida(busca: str) -> str:
-        return f"/v1/cliente/buscarapida/{busca}"
+    # Tabela de preços por filial
+    tabela_preco = staticmethod(lambda filial: f"/tabelapreco/get/{filial}")
+    tabela_preco_produto = staticmethod(lambda filial, cod: f"/tabelapreco/get/{filial}/{cod}")
 
-    @staticmethod
-    def cliente_por_codigo(cod: str | int) -> str:
-        return f"/v1/cliente/{cod}"
+    # Estoque
+    estoque_por_filial = staticmethod(lambda filial: f"/estoque/get/{filial}")
+    estoque_produto = staticmethod(lambda filial, codvenda: f"/estoque/get/{filial}/{codvenda}")
 
-    @staticmethod
-    def estoque_saldo(cod: str | int) -> str:
-        return f"/v1/estoque/saldo/{cod}"
+    # Clientes
+    cliente_get = "/cliente/get"
+    cliente_por_id = staticmethod(lambda cod: f"/cliente/get/{cod}")
+    cliente_busca_rapida = staticmethod(lambda busca: f"/cliente/buscarapida/{busca}")
+    cliente_save = "/cliente/save"
+    cliente_update = "/cliente/update"
 
-    @staticmethod
-    def changes(cod_filial: str | int, data: str) -> str:
-        return f"/v1/tools/changes/{cod_filial}/{data}"
+    # Vendas (via Cupom)
+    cupom_save = "/cupom/save"
+
+    # Integração de pedido com PDV
+    integrador_save_pedido = "/integrador/savePedido"
+    integrador_get = staticmethod(lambda identifier: f"/integrador/get/{identifier}")
+
+    # Promoções
+    promocoes = staticmethod(lambda filial: f"/promocoes/get/{filial}")
+
+    # Outros
+    filial = "/filial/get"
+    pontovenda = "/pontovenda/get"
+    tools_changes = staticmethod(lambda filial, data: f"/tools/changes/{filial}/{data}")
 
 
 # ---------------- HTTP wrapper ----------------
@@ -99,7 +114,7 @@ async def _request(method: str, path: str, *, params=None, json=None, retried=Fa
     token = await get_token()
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
     url = f"{config.pdv_base_url}{path}"
-    async with httpx.AsyncClient(timeout=25.0) as cli:
+    async with httpx.AsyncClient(timeout=30.0) as cli:
         r = await cli.request(method, url, params=params, json=json, headers=headers)
     if r.status_code == 401 and not retried:
         await refresh_token()
