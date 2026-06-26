@@ -214,7 +214,11 @@ def map_grupo_pdv(g: dict) -> Category:
 
 
 async def fetch_price_table(filial: str | int) -> dict[str, float]:
-    """Tabela de preço por filial (codProduto -> valor)."""
+    """Tabela de preço por filial (codProduto -> valor). Com cache TTL."""
+    key = f"price:{filial}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached
     out: dict[str, float] = {}
     try:
         itens = await pdv_get(PdvRoutes.tabela_preco(filial))
@@ -225,11 +229,16 @@ async def fetch_price_table(filial: str | int) -> dict[str, float]:
                 out[cod] = val
     except Exception as e:
         logger.warning("[catalog] falha tabela preço filial %s: %s", filial, e)
+    _cache_set(key, out)
     return out
 
 
 async def fetch_stock_map(filial: str | int) -> dict[str, int]:
-    """Estoque por filial (codProduto -> quantidade)."""
+    """Estoque por filial (codProduto -> quantidade). Com cache TTL."""
+    key = f"stock:{filial}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return cached
     out: dict[str, int] = {}
     try:
         itens = await pdv_get(PdvRoutes.estoque_por_filial(filial))
@@ -240,7 +249,28 @@ async def fetch_stock_map(filial: str | int) -> dict[str, int]:
                 out[cod] = qty
     except Exception as e:
         logger.warning("[catalog] falha estoque filial %s: %s", filial, e)
+    _cache_set(key, out)
     return out
+
+
+async def fetch_pdv_produtos() -> list[dict]:
+    """Lista de produtos do PDV com cache."""
+    cached = _cache_get("produtos")
+    if cached is not None:
+        return cached
+    produtos = await pdv_get(PdvRoutes.produtos) or []
+    _cache_set("produtos", produtos)
+    return produtos
+
+
+async def fetch_pdv_grupos() -> list[dict]:
+    """Lista de grupos do PDV com cache."""
+    cached = _cache_get("grupos")
+    if cached is not None:
+        return cached
+    grupos = await pdv_get(PdvRoutes.grupo_produtos) or []
+    _cache_set("grupos", grupos)
+    return grupos
 
 
 async def fetch_club_price_map() -> dict[str, float]:
@@ -252,6 +282,28 @@ async def fetch_club_price_map() -> dict[str, float]:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+# ---------------- Cache TTL ----------------
+_cache: dict[str, tuple[float, Any]] = {}
+CACHE_TTL = 60.0  # segundos
+
+
+def _cache_get(key: str) -> Any | None:
+    import time as _t
+    item = _cache.get(key)
+    if not item:
+        return None
+    ts, val = item
+    if _t.time() - ts > CACHE_TTL:
+        _cache.pop(key, None)
+        return None
+    return val
+
+
+def _cache_set(key: str, val: Any) -> None:
+    import time as _t
+    _cache[key] = (_t.time(), val)
 
 
 # ===================================================================
@@ -273,11 +325,26 @@ async def health():
 # CATÁLOGO
 # ===================================================================
 @api.get("/categories")
-async def get_categories():
+async def get_categories(only_with_products: bool = Query(True)):
+    """Lista categorias. Por padrão remove as que não têm produtos com preço cadastrado."""
     if config.pdv_configured:
         try:
-            grupos = await pdv_get(PdvRoutes.grupo_produtos)
+            grupos = await fetch_pdv_grupos()
             cats = [map_grupo_pdv(g).model_dump() for g in (grupos or []) if g.get("ativo", True)]
+
+            if only_with_products and cats:
+                # Conta produtos por categoria
+                produtos = await fetch_pdv_produtos()
+                price_map = await fetch_price_table(config.pdv_cod_filial)
+                counts: dict[str, int] = {}
+                for p in produtos or []:
+                    cod = str(p.get("codigo") or "")
+                    grp = str(p.get("codGrupo") or "")
+                    if grp and price_map.get(cod, 0) > 0 and p.get("status", True):
+                        counts[grp] = counts.get(grp, 0) + 1
+                cats = [c | {"product_count": counts.get(c["id"], 0)} for c in cats]
+                cats = [c for c in cats if c["product_count"] > 0]
+
             if cats:
                 return {"data": cats, "source": "pdv"}
         except Exception as e:
@@ -293,7 +360,7 @@ async def get_products(
 ):
     if config.pdv_configured:
         try:
-            produtos = await pdv_get(PdvRoutes.produtos)
+            produtos = await fetch_pdv_produtos()
             # Tabela de preços da filial principal (preço regular)
             price_map = await fetch_price_table(config.pdv_cod_filial)
             # Estoque por produto na filial
@@ -637,8 +704,38 @@ async def pdv_webhook(req: Request, x_webhook_token: Optional[str] = Header(None
         "estoque": len(payload.get("estoque") or []),
         "vendas": len(payload.get("vendas") or []),
     }
-    logger.info("[webhook] mudanças recebidas: %s", summary)
-    return {"received": True, "summary": summary}
+    # Invalida cache para próxima requisição buscar dados frescos
+    _cache.clear()
+    logger.info("[webhook] mudanças recebidas: %s — cache invalidado", summary)
+    return {"received": True, "summary": summary, "cache_cleared": True}
+
+
+@api.post("/admin/cache/clear")
+async def admin_clear_cache(x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key")):
+    _require_admin(x_admin_key)
+    n = len(_cache)
+    _cache.clear()
+    return {"cleared": n}
+
+
+@api.post("/admin/sync")
+async def admin_force_sync(x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key")):
+    """Força sincronização puxando catálogo do PDV LEGAL agora."""
+    _require_admin(x_admin_key)
+    if not config.pdv_configured:
+        raise HTTPException(status_code=400, detail="PDV LEGAL não configurado.")
+    _cache.clear()
+    grupos = await fetch_pdv_grupos()
+    produtos = await fetch_pdv_produtos()
+    price_map = await fetch_price_table(config.pdv_cod_filial)
+    stock_map = await fetch_stock_map(config.pdv_cod_filial)
+    return {
+        "categories": len(grupos),
+        "products_total": len(produtos),
+        "products_with_price": sum(1 for p in produtos if price_map.get(str(p.get("codigo") or ""), 0) > 0),
+        "stock_items": len(stock_map),
+        "synced_at": now_iso(),
+    }
 
 
 # ===================================================================
