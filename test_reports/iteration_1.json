@@ -1,0 +1,35 @@
+{
+  "summary": "Moriah Mercado: tested backend (13 pytest) + frontend (Expo web preview). Backend 100% pass — health, categories (mock 8), products (22, hortifruti 4, busca banana 1), club validate, customer create, order create+persist, list orders, promotions admin auth (401 sem header, 200 com), webhook auth (401 sem token, 200 com). Frontend: Home carrega com logo Moriah, CTA Clube, categorias horizontais; tab Categorias mostra 8 categorias 2x2; categoria Hortifrúti mostra 4 produtos; detalhe do produto mostra preço normal/clube com botão Adicionar (testID=detail-add-to-cart); Carrinho mostra total R$ 6,99 e botão Finalizar; Finalizar redireciona corretamente para /register?next=/checkout pois não há cliente cadastrado; /club-terms carrega com texto Clube Moriah e botão 'Quero ser membro'. PDV LEGAL retorna 404 em /v1/produtos e /v1/grupoprodutos — comportamento ESPERADO; fallback mock funcionando. Nenhum erro de console, nenhuma red screen.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_moriah_api.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py é um arquivo único de ~600 linhas — considere dividir em routers (catalog, customers, orders, promotions, webhook) quando crescer.",
+    "Em /api/orders o cálculo só aplica club_discount quando customer_cpf é enviado pelo app; checkout deve sempre enviar customer_cpf após cadastro para que o desconto se aplique.",
+    "pdv_configured=True faz o backend tentar PDV em toda request (categories/products) e cair pra mock após 404 — gera latência extra e logs ruidosos; considere cache do estado 'mock_only' por TTL para reduzir round-trips.",
+    "Frontend test_create_order_persists confirma persistência no Mongo; OK."
+  ],
+  "updated_files": [
+    "/app/backend/tests/conftest.py (novo)",
+    "/app/backend/tests/test_moriah_api.py (novo)"
+  ],
+  "success_rate": {"backend": "100%", "frontend": "100%"},
+  "seed_data_creation": "Cliente TEST_ com CPF aleatório de 11 dígitos criado durante a execução do pytest; um pedido associado foi persistido no Mongo (collection orders) e validado via GET /api/orders?cpf=...",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Backend URL: EXPO_PUBLIC_BACKEND_URL=https://payment-portal-419.preview.emergentagent.com. Frontend usa EXPO_PUBLIC_BACKEND_URL (não EXPO_BACKEND_URL). Pytest em /app/backend/tests roda com `pytest backend/tests/ -v` no diretório /app. Para reproduzir checkout no Expo web: visitar /product/1 → clicar [data-testid=detail-add-to-cart] → /cart → [data-testid=cart-checkout-btn] → redireciona para /register?next=/checkout. CPF 12345678909 ou qualquer 11 dígitos é aceito pelo backend. Admin Key: moriah-admin-secret-change-me; Webhook Token: moriah-webhook-secret-change-me. PDV LEGAL retorna 404 em /v1/produtos e /v1/grupoprodutos — INTENCIONAL e o fallback mock está funcionando.",
+  "rca_of_issue": "N/A — nenhum bug identificado. Tudo verde."
+}
