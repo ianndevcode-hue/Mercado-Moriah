@@ -1,0 +1,33 @@
+{
+  "summary": "Iteração 6 — Backend only. Testado novo endpoint GET /api/customers/by-cpf (login do cliente por CPF). Todos os 4 testes do novo endpoint passaram + 3 testes de regressão mínima (POST /api/customers, POST /api/admin/login, POST /api/admin/recebimento) passaram. 7/7 testes PASS. Endpoint aceita CPF formatado, valida 11 dígitos, retorna 404 quando não existe, retorna cliente Mongo quando existe e tem fallback PDV.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration6.py",
+    "/app/test_reports/pytest/pytest_iteration6.xml"
+  ],
+  "action_items": [],
+  "critical_code_review_comments": [
+    "server.py linha 459-490: implementação correta — sanitiza CPF via only_digits, valida 11 dígitos, busca no Mongo primeiro, depois enriquece com club_info do PDV, e finalmente retorna objeto inferido do PDV se pdv_customer_id existir. _id é excluído via projection ({'_id': 0}). 404 com mensagem em português apropriada."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_iteration6.py (criado)"
+  ],
+  "success_rate": {
+    "backend": "100% (7/7)",
+    "frontend": "N/A (não testado — request foi backend-only)"
+  },
+  "seed_data_creation": "Cliente seed criado via POST /api/customers com CPF 12345678909 (Cliente Teste Login). Também regression criou cliente com CPF 11122233344.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "Endpoint /api/customers/by-cpf funcionando perfeitamente. Logs do backend mostram chamadas ao PDV (api.pdvlegal.com.br/v1/cliente/buscarapida/{cpf}) retornando 200, confirmando integração PDV ativa. Nota: POST /api/cliente para o PDV externo retornou 500 (erro do lado deles) — não bloqueia o endpoint de login pois é apenas best-effort. Não bloqueia testes.",
+  "rca_of_issue": "N/A — nenhuma issue encontrada."
+}

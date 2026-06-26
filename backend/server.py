@@ -456,6 +456,40 @@ async def lookup_customer(cpf: str = Query(...)):
     return await _pdv_validate_club(cpf)
 
 
+@api.get("/customers/by-cpf")
+async def get_customer_by_cpf(cpf: str = Query(...)):
+    """Login do cliente por CPF — retorna registro local (ou cria a partir do PDV se existir lá)."""
+    doc = only_digits(cpf)
+    if len(doc) != 11:
+        raise HTTPException(status_code=400, detail="CPF inválido.")
+    cust = await db.customers.find_one({"cpf": doc}, {"_id": 0})
+    club_info: dict = {}
+    if config.pdv_configured:
+        try:
+            club_info = await _pdv_validate_club(doc)
+        except Exception:
+            club_info = {}
+    if cust:
+        cust["club_active"] = bool(club_info.get("club_active", cust.get("accepted_club_terms", False)))
+        if club_info.get("pdv_customer_id"):
+            cust["pdv_customer_id"] = club_info["pdv_customer_id"]
+        return cust
+    # Não está no Mongo local mas pode existir no PDV
+    if club_info.get("pdv_customer_id"):
+        return {
+            "id": f"cust-{doc}",
+            "pdv_customer_id": club_info.get("pdv_customer_id"),
+            "name": club_info.get("name") or "",
+            "cpf": doc,
+            "email": "",
+            "phone": "",
+            "accepted_club_terms": bool(club_info.get("club_active")),
+            "club_active": bool(club_info.get("club_active")),
+            "address": None,
+        }
+    raise HTTPException(status_code=404, detail="CPF não encontrado. Crie sua conta para participar do Clube.")
+
+
 @api.post("/customers")
 async def register_customer(body: CustomerIn):
     doc = only_digits(body.cpf)

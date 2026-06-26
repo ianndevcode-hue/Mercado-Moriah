@@ -28,11 +28,19 @@ export default function ProfileScreen() {
           </Text>
           <View style={{ width: "100%", gap: 12 }}>
             <PrimaryButton
-              testID="profile-register-btn"
-              title="Criar minha conta"
-              icon="person-add-outline"
-              onPress={() => router.push("/register")}
+              testID="profile-login-btn"
+              title="Entrar com meu CPF"
+              icon="log-in-outline"
+              onPress={() => router.push("/login")}
             />
+            <Pressable
+              testID="profile-register-btn"
+              onPress={() => router.push("/register")}
+              style={{ paddingVertical: 14, borderRadius: 999, borderWidth: 1.5, borderColor: colors.primary, alignItems: "center", flexDirection: "row", justifyContent: "center", gap: 8 }}
+            >
+              <Ionicons name="person-add-outline" size={18} color={colors.primaryDark} />
+              <Text style={{ color: colors.primaryDark, fontWeight: "800", fontSize: fontSize.body }}>Criar minha conta</Text>
+            </Pressable>
             <Pressable testID="profile-club-terms-link" onPress={() => router.push("/club-terms")}>
               <Text style={styles.linkText}>Conheça o regulamento do Clube Moriah →</Text>
             </Pressable>

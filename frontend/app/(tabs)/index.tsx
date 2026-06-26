@@ -2,7 +2,6 @@
 import React, { useMemo } from "react";
 import {
   FlatList,
-  Image,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -72,19 +71,14 @@ export default function HomeScreen() {
     <SafeAreaView style={styles.safe} edges={["top"]}>
       {/* Header */}
       <View style={styles.header}>
-        <View style={styles.headerRow}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <MoriahLogo size={64} variant="white" />
-            {isClubMember && (
-              <View style={styles.clubBadge}>
-                <Ionicons name="checkmark-circle" size={14} color={colors.white} />
-                <Text style={styles.clubBadgeText}>Clube ATIVO</Text>
-              </View>
-            )}
-          </View>
-          <Pressable testID="home-search-icon" onPress={() => router.push("/search")} style={styles.iconBtn}>
-            <Ionicons name="search" size={22} color={colors.white} />
-          </Pressable>
+        <View style={styles.headerCenter}>
+          <MoriahLogo size={72} variant="white" />
+          {isClubMember && (
+            <View style={styles.clubBadge}>
+              <Ionicons name="checkmark-circle" size={14} color={colors.white} />
+              <Text style={styles.clubBadgeText}>Clube ATIVO</Text>
+            </View>
+          )}
         </View>
 
         <Pressable testID="home-search-input" onPress={() => router.push("/search")} style={styles.searchPill}>
@@ -103,6 +97,33 @@ export default function HomeScreen() {
         contentContainerStyle={{ paddingBottom: spacing.xxl }}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={reload} tintColor={colors.primary} />}
       >
+        {/* CTA Entrar / Cadastrar — só aparece quando o cliente NÃO está logado */}
+        {!customer && (
+          <View testID="home-auth-cta" style={styles.authCard}>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={styles.authTitle}>Já é cliente?</Text>
+              <Text style={styles.authSub}>Entre com seu CPF para ver suas economias</Text>
+            </View>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <Pressable
+                testID="home-login-btn"
+                onPress={() => router.push("/login")}
+                style={styles.authBtnPrimary}
+              >
+                <Ionicons name="log-in-outline" size={14} color={colors.white} />
+                <Text style={styles.authBtnPrimaryText}>Entrar</Text>
+              </Pressable>
+              <Pressable
+                testID="home-signup-btn"
+                onPress={() => router.push("/register")}
+                style={styles.authBtnOutline}
+              >
+                <Text style={styles.authBtnOutlineText}>Cadastrar</Text>
+              </Pressable>
+            </View>
+          </View>
+        )}
+
         {/* Hero clube */}
         {!isClubMember && (
           <Pressable
@@ -225,6 +246,13 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
   },
+  headerCenter: {
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: spacing.xs,
+  },
   brand: { color: colors.white, fontSize: fontSize.heading, fontWeight: "800" },
   brandSub: { color: colors.white, opacity: 0.85, fontSize: fontSize.small },
   clubBadge: {
@@ -238,6 +266,40 @@ const styles = StyleSheet.create({
   },
   clubBadgeText: { color: colors.white, fontWeight: "800", fontSize: 11, letterSpacing: 0.3 },
   iconBtn: { padding: 8 },
+  // CTA Entrar / Cadastrar (home, quando não logado)
+  authCard: {
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.lg,
+    padding: spacing.md,
+    backgroundColor: colors.white,
+    borderRadius: radii.md,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    borderWidth: 1,
+    borderColor: colors.divider,
+  },
+  authTitle: { color: colors.textPrimary, fontWeight: "800", fontSize: fontSize.body },
+  authSub: { color: colors.textSecondary, fontSize: 12 },
+  authBtnPrimary: {
+    flexDirection: "row",
+    gap: 4,
+    alignItems: "center",
+    backgroundColor: colors.primary,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: radii.pill,
+  },
+  authBtnPrimaryText: { color: colors.white, fontWeight: "800", fontSize: 13 },
+  authBtnOutline: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: radii.pill,
+    borderWidth: 1.5,
+    borderColor: colors.primary,
+    backgroundColor: colors.white,
+  },
+  authBtnOutlineText: { color: colors.primaryDark, fontWeight: "800", fontSize: 13 },
   searchPill: {
     marginTop: spacing.md,
     flexDirection: "row",

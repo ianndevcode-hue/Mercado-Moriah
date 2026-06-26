@@ -116,6 +116,10 @@ export const api = {
   }): Promise<Customer> {
     return request<Customer>("/customers", { method: "POST", body: JSON.stringify(body) });
   },
+  async loginCustomer(cpf: string): Promise<Customer> {
+    const clean = cpf.replace(/\D/g, "");
+    return request<Customer>(`/customers/by-cpf?cpf=${encodeURIComponent(clean)}`);
+  },
   async validateClub(cpf: string): Promise<{ club_active: boolean; pdv_customer_id?: string | null; name?: string | null }> {
     return request("/club/validate", { method: "POST", body: JSON.stringify({ cpf }) });
   },
