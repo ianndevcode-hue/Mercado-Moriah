@@ -1,77 +1,71 @@
-# Moriah Mercado — PRD
+# Moriah Mercado — PRD (Iteração 3)
 
 ## Visão geral
-App mobile (Expo / React Native) + backend FastAPI integrado à API real **PDV LEGAL / Tablet Cloud** (https://api.tabletcloud.com.br). Reproduz funcionalidade do app Flutter original e mantém credenciais OAuth2 ROPC apenas no backend.
+Plataforma 3 em 1 para o **Mercado Moriah** (Marília/SP, CNPJ 66.222.719/0001-85):
+1. **App cliente** (Expo iOS/Android/Web) com delivery & Clube de descontos
+2. **Site institucional** (web responsivo) sem delivery, com cadastros do Clube
+3. **Painel ADM** (web protegido por login) integrado à API oficial PDV LEGAL
 
 ## Stack
-- **Frontend**: Expo 54, expo-router, TypeScript, @expo/vector-icons (Ionicons)
-- **Backend**: FastAPI (Python), httpx (OAuth2 ROPC), Motor/MongoDB
-- **Integração externa**: PDV LEGAL — OAuth2 ROPC em `/token`
+- **Frontend**: Expo 54 + expo-router (mobile + web na mesma base)
+- **Backend**: FastAPI + Motor (MongoDB) + httpx + PyJWT
+- **Integração externa**: PDV LEGAL — API oficial `https://api.pdvlegal.com.br/v1`
 
-## Status atual ✅
-- ✅ Backend conectado à API real PDV LEGAL (rotas SEM prefixo `/v1/`)
-- ✅ Token OAuth2 obtido automaticamente (renova a cada ~12h)
-- ✅ **13 categorias reais** sincronizadas
-- ✅ **39 produtos reais** sincronizados (18 com preço cadastrado, demais filtrados)
-- ✅ Estoque real sincronizado
-- ✅ Filial: **MORIAH MERCADO (cód 38429)** em Marília/SP — CNPJ 66222719000185
-- ✅ Cache TTL 60s para reduzir round-trips ao PDV
-- ✅ Categorias com 0 produtos são ocultadas automaticamente
+## URLs
+| Rota | O quê |
+|---|---|
+| `/` ou `/(tabs)/` | App cliente delivery |
+| `/site` | Site institucional |
+| `/admin/login` | Login do painel ADM |
+| `/admin/dashboard` | Dashboard administrativo |
+| `/admin/{entidade}` | Listagem CRUD por entidade |
+| `/api/health` | Health check backend |
+| `/docs` | Swagger UI |
 
-## Endpoints PDV LEGAL utilizados
-| Recurso | Rota | Método |
-|---|---|---|
-| Token | `/token` | POST (form-urlencoded) |
-| Filial | `/filial/get` | GET |
-| Categorias | `/grupoprodutos/get` | GET |
-| Produtos | `/produtos/get` | GET |
-| Tabela preço | `/tabelapreco/get/{filial}` | GET |
-| Estoque | `/estoque/get/{filial}` | GET |
-| Buscar cliente | `/cliente/buscarapida/{cpf}` | GET |
-| Salvar cliente | `/cliente/save` / `/cliente/update` | POST/PUT |
-| Enviar pedido | `/integrador/savePedido` | POST |
-| Promoções | `/promocoes/get/{filial}` | GET |
+## Painel ADM — entidades disponíveis
+| Entidade | URL ADM | Fonte | Status |
+|---|---|---|---|
+| Dashboard | `/admin/dashboard` | Mongo + PDV | ✅ |
+| Produtos | `/admin/produtos` | PDV LEGAL | ✅ leitura |
+| Grupos | `/admin/grupos` | PDV LEGAL | ✅ leitura |
+| Classes | `/admin/classes` | PDV LEGAL | ✅ leitura |
+| Tabela de Preço | `/admin/tabela_preco` | PDV LEGAL | ✅ leitura |
+| Estoque | `/admin/estoque` | PDV LEGAL | ✅ leitura |
+| Fornecedores | `/admin/fornecedores` | PDV LEGAL | ✅ leitura |
+| Clientes | `/admin/clientes` | PDV LEGAL | ✅ leitura |
+| Filiais | `/admin/filiais` | PDV LEGAL | ✅ leitura |
+| Leads do Site | `/admin/leads` | MongoDB local | ✅ |
+| Configurações | `/admin/settings` | local | ✅ (sync, cache clear) |
 
-## Endpoints próprios do backend (`/api/...`)
-| Método | Rota | Descrição |
-|---|---|---|
-| GET | `/api/health` | Healthcheck + status PDV |
-| GET | `/api/categories?only_with_products=true` | Categorias (filtra vazias) |
-| GET | `/api/products?category_id=&q=` | Produtos com filtro |
-| POST | `/api/customers` | Cadastra cliente |
-| GET | `/api/customers/lookup?cpf=` | Busca cliente |
-| POST | `/api/club/validate` | Valida CPF no Clube |
-| POST | `/api/orders` | Registra venda via `/integrador/savePedido` |
-| GET | `/api/orders?cpf=` | Lista pedidos |
-| GET/PUT | `/api/promotions/settings` | Config admin (X-Admin-Key) |
-| GET | `/api/promotions[/active]` | Lista promoções |
-| PUT/DELETE | `/api/promotions/:id` | CRUD admin (X-Admin-Key) |
-| POST | `/api/webhooks/pdvlegal` | Webhook PDV (invalida cache) |
-| POST | `/api/admin/sync` | Força sync (admin) |
-| POST | `/api/admin/cache/clear` | Limpa cache (admin) |
+Endpoints backend para CRUD completo já existem (`POST/PUT/DELETE /api/admin/pdv/{entity}`) — telas de edição em fase 2.
 
-## Credenciais (em `/app/backend/.env`)
-```
-PDV_BASE_URL=https://api.tabletcloud.com.br
-PDV_CLIENT_ID=31759
-PDV_CLIENT_SECRET=PEAF-5198-0119-5663
-PDV_USERNAME=ATENDIMENTO@VITALSOLUCOESPAGAMENTOS.COM.BR
-PDV_PASSWORD=tjzp-5890-6895-2468@7396589
-PDV_COD_FILIAL=38429
-WEBHOOK_TOKEN=moriah-webhook-secret-change-me
-ADMIN_API_KEY=moriah-admin-secret-change-me
-CLUB_PRICE_TABLE_ID=  # (vazio até criar tabela do clube no PDV)
-```
+## Site institucional — recursos
+- Navbar com logo Moriah real (PNG sem fundo preto), menu, CTA "ADM" e "Abrir App"
+- Hero verde com headline, sub, stats (10mil clientes / 500 produtos / 20 anos), imagem ilustrativa, badge "Até 30% OFF"
+- 6 cards de benefícios do Clube
+- Banner de Ofertas redirecionando ao app
+- Formulário de cadastro do Clube (nome, email, telefone, CPF opcional) → `POST /api/web/club-signup`
+- Footer com endereço, telefone, Instagram, WhatsApp
 
-## Telas do app
-- **Tabs**: Início, Categorias, Carrinho, Pedidos, Perfil
-- **Stack**: detalhe produto, lista por categoria, busca, cadastro, regulamento clube, checkout, sucesso, detalhe de pedido
+## Validação (Iteração 3)
+- **20/20 testes backend** PASSED (pytest)
+- **Frontend** validado por screenshots: site, admin login, dashboard, fornecedores, produtos, grupos, tabela_preco, leads
+- **Dados reais do PDV LEGAL**: 39 produtos, 18 com preço, 13 grupos, 5 fornecedores, filiais
 
-## Regra de ouro
-O app **nunca** decide se o cliente é membro do Clube — backend revalida em `/cliente/buscarapida` antes de aplicar desconto e enviar a venda ao PDV.
+## Endpoints PDV LEGAL utilizados (oficial v1)
+- `/token` (OAuth2 ROPC)
+- `/v1/produtos`, `/v1/produtos/{cod}`
+- `/v1/grupoprodutos`, `/v1/grupoprodutos/{cod}`
+- `/v1/classesprodutos`, `/v1/classesprodutos/{cod}`
+- `/v1/tabelapreco?CodFilial=&DataInicial=`
+- `/v1/estoque`, `/v1/estoque/saldo/{cod}`
+- `/v1/cliente`, `/v1/cliente/buscarapida/{cpf}`
+- `/v1/fornecedor`
+- `/v1/filial`
+- `/v1/venda` (vendas/cupons)
+- `/v1/impostos/{cfop,csosn,cst,piscofins,icms,unidademedida,ncm,cest}`
 
-## Próximos passos sugeridos
-1. **Cadastrar preços** dos 21 produtos restantes em `/tabelapreco/get/38429` no PDV LEGAL → eles aparecerão automaticamente
-2. **Criar tabela de preço do Clube** no PDV LEGAL e configurar `CLUB_PRICE_TABLE_ID` no `.env` → ativa preços Clube reais
-3. **Configurar webhook** do PDV LEGAL apontando para `https://<host>/api/webhooks/pdvlegal` (header `X-Webhook-Token`)
-4. Publicar via botão "Publish" do Emergent para gerar APK/IPA
+## Fases futuras (combinado)
+- **Fase 2**: Recebimento por XML NF-e + conferência cega de estoque
+- **Fase 3**: Sistema de cotação multifornecedor (link público por fornecedor + comparativo)
+- **Fase 4**: Adaptação PDV restaurante → supermercado (balança, peso variável, PLU)
