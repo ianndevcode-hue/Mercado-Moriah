@@ -11,18 +11,13 @@ const PLACEHOLDER = "https://images.unsplash.com/photo-1604719312566-8912e9227c6
 
 export function MoriahLogo({ size = 36 }: { size?: number }) {
   return (
-    <View style={[logoStyles.wrap, { width: size + 8, height: size + 8, borderRadius: (size + 8) / 2 }]}>
-      <Ionicons name="leaf" size={size * 0.6} color={colors.white} />
-    </View>
+    <Image
+      source={require("../assets/images/moriah_logo.png")}
+      style={{ width: size, height: size * (395 / 512), resizeMode: "contain" }}
+      accessibilityLabel="Moriah Mercado"
+    />
   );
 }
-const logoStyles = StyleSheet.create({
-  wrap: {
-    backgroundColor: colors.primary,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-});
 
 export function PriceBlock({ product, compact = false }: { product: Product; compact?: boolean }) {
   const { isClubMember } = useStore();

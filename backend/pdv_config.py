@@ -31,6 +31,9 @@ class Config:
     # Segredos
     webhook_token: str = os.environ.get("WEBHOOK_TOKEN", "")
     admin_api_key: str = os.environ.get("ADMIN_API_KEY", "")
+    admin_email: str = os.environ.get("ADMIN_EMAIL", "")
+    admin_password: str = os.environ.get("ADMIN_PASSWORD", "")
+    jwt_secret: str = os.environ.get("JWT_SECRET", "moriah-dev-jwt-secret")
 
     @property
     def pdv_configured(self) -> bool:

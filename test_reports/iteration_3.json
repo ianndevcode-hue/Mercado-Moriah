@@ -1,0 +1,52 @@
+{
+  "summary": "ITERATION 3 — Painel ADM web + site institucional + integração PDV LEGAL v1 100% funcional. Backend: 20/20 pytest pass (testes novos em test_iteration3.py). Bug encontrado e corrigido por mim: /api/admin/pdv/tabela_preco retornava 500 porque enviava 'codFilial' (minúsculo) e faltava 'DataInicial' — API PDV LEGAL exige 'CodFilial' (capital) + 'DataInicial'. Após fix em server.py:822, endpoint retorna 39 itens reais. Endpoints validados: /api/health (pdv_configured=true, pdv_base_url=https://api.pdvlegal.com.br); /api/products (source=pdv, 18 produtos reais com preço); /api/categories (source=pdv, categorias filtradas só com produtos); /api/web/store-info (Moriah Mercado/Marília/SP/CNPJ); /api/web/club-signup ({ok:true, message:'Recebido!...'}); /api/admin/login (admin@moriahmercado.com/Moriah@2026 → JWT 12h); senha errada → 401; /api/admin/me sem token → 401, com Bearer → 200 ({email,role:admin}); /api/admin/dashboard → pdv:{products_total:39, products_with_price:18, categories:13, suppliers:5}; passthrough /api/admin/pdv/{produtos:39, grupos:13, classes, clientes, fornecedores:5, filiais:1, tabela_preco:39}; /api/admin/fornecedores: lista 5 reais (NESTLE BRASIL LTDA, J F P GODINHO MOVEIS-EPP, FFRR DISTRIBUICAO LTDA, GRESPAN PAES CONGELADOS LTDA, COMERCIAL ZARAGOZA IMP EXP LTDA); /api/admin/leads lista o lead criado via POST /api/web/club-signup; /api/admin/sync sincroniza cache e retorna contagens corretas. Frontend (desktop 1366x800): /site institucional carrega com logo Moriah, navbar (Início/Clube/Ofertas/Sobre/Contato + Abrir App/ADM), hero verde 'O mercado da sua família, com preço de membro', CTA 'Entrar no Clube grátis', stats +10mil/+500/20, seção 'Por que ser membro do Clube Moriah' (Preços exclusivos/Sem mensalidade/Promoções relâmpago). /admin/login com lado esquerdo verde + Moriah ADM e formulário direita → login admin@moriahmercado.com/Moriah@2026 redireciona para /admin/dashboard. Dashboard mostra cards corretos: Produtos PDV=39 (18 com preço), Categorias=13, Fornecedores=5, Clientes app=2 (2 leads do site). Sidebar com 10 entradas (Dashboard, Produtos, Grupos, Classes, Tabela de Preço, Estoque, Fornecedores, Clientes, Filiais, Leads do Site, Configurações). Telas validadas: /admin/produtos (39 de 39 com código, descrição, grupo, EAN, status Ativo); /admin/grupos (13 de 13 com cor); /admin/fornecedores (5 reais); /admin/tabela_preco (39 de 39 com preço onde cadastrado e 'Sem preço' onde não); /admin/leads (lista TEST UI Lead criado por mim via UI). Avatar admin mostra 'admin@moriahmercado.com / Admin' com botão logout. Avisos de console RN (não-bloqueantes) persistentes desde iter 2: shadow*, Image.resizeMode em style — devem ser migrados.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "/api/admin/pdv/tabela_preco", "issue": "RESOLVIDO por mim: faltava CodFilial (maiúsculo) e DataInicial. PDV LEGAL v1 retornava 400. Fix aplicado em server.py:821-832."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "/site - formulário Clube", "issue": "Inputs (name/email/phone) e botão submit 'Quero o desconto' não têm testID. Dificulta automação. Adicionar testID='site-signup-name|email|phone|submit'.", "testID": "missing", "priority": "LOW"},
+      {"component": "/admin/login - formulário", "issue": "Inputs e botão submit funcionais (encontrados via type=email/password) mas sem testID dedicado.", "testID": "missing", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "/admin/dashboard", "issues": ["Card 'Clientes app' rotula '2 leads do site' mas a label do card é 'Clientes app' — pode confundir. Considerar separar cards 'Clientes cadastrados' e 'Leads do site'."]}
+    ],
+    "react_native_issues": [
+      {"component": "StyleSheet shadow*", "issue": "Aviso 'shadow* style props are deprecated. Use boxShadow.' — vem provavelmente de /app/frontend/src/theme.ts. Migrar shadow.* para boxShadow do RN 0.76+."},
+      {"component": "Image resizeMode", "issue": "Aviso 'Image: style.resizeMode is deprecated. Please use props.resizeMode.' — algum componente Image (provavelmente em /app/frontend/src/components.tsx ou theme/sidebar) usa resizeMode dentro do style. Mover para prop resizeMode."}
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration3.py",
+    "/app/backend/tests/test_moriah_api.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "Adicionar testID em /app/frontend/app/site.tsx (campos do formulário Clube e botão 'Quero o desconto') e em /app/frontend/app/admin/login.tsx (email, password, submit).",
+    "Migrar avisos RN: shadow.* -> boxShadow em /app/frontend/src/theme.ts; Image style.resizeMode -> props.resizeMode em components.tsx/sidebar logo.",
+    "Considerar separar no /admin/dashboard os cards 'Clientes cadastrados' e 'Leads do site' (atualmente o card 'Clientes app' mistura ambos no subtitle).",
+    "(Opcional) /api/admin/pdv/{entity} aceitar parâmetros adicionais query-string (ex. CodFilial, DataInicial) explicitamente em vez de hardcode por entidade — assim a UI consegue paginar com filtros."
+  ],
+  "critical_code_review_comments": [
+    "server.py admin_pdv_list (linha 805-825) hardcoda parâmetros por entidade. Considerar pass-through de query params com whitelist para permitir filtros futuros (ex. tabela_preco?CodFilial=X&DataInicial=Y).",
+    "JWT_SECRET em .env é o valor padrão 'moriah-jwt-super-secret-change-me-1f47b8e3'. Em produção, gerar valor aleatório e nunca commitar.",
+    "/api/admin/dashboard faz 4 chamadas serial ao PDV (produtos, grupos, price_map, fornecedores) — ~500-800ms total. Pode paralelizar com asyncio.gather().",
+    "Cache TTL global de 60s aplicada via _cache só cobre catálogo (produtos, grupos, price_map). Fornecedores e dashboard não são cacheados — cada GET dashboard custa ~600ms ao PDV."
+  ],
+  "updated_files": [
+    "/app/backend/server.py (fix em admin_pdv_list: CodFilial/DataInicial para tabela_preco)",
+    "/app/backend/tests/test_iteration3.py (NOVO: 20 testes cobrindo iteration 3)",
+    "/app/memory/test_credentials.md (atualizado com credenciais admin web + PDV LEGAL)"
+  ],
+  "success_rate": {"backend": "100% (20/20)", "frontend": "95% (apenas testIDs faltando)"},
+  "seed_data_creation": "Lead criado em /api/web/club-signup com email TEST_lead_<uuid>@example.com via pytest; um Lead criado via UI Playwright (não validei sucesso por seletor frágil — apareceu em /admin/leads).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Backend URL: https://payment-portal-419.preview.emergentagent.com. PDV LEGAL v1 totalmente integrado (https://api.pdvlegal.com.br, filial 38429): 39 produtos / 13 grupos / 5 fornecedores / 1 filial / 18 itens com preço. Painel admin web em /admin com login JWT (admin@moriahmercado.com / Moriah@2026, expira em 12h). Site institucional em /site com formulário Clube → POST /api/web/club-signup. pytest /app/backend/tests/test_iteration3.py -v -> 20/20 pass em ~5s. Avisos console SDK 54 não-bloqueantes mas devem ser migrados (shadow*, Image.resizeMode). testIDs do site/admin/login estão ausentes — para automação futura, adicionar conforme action_items.",
+  "rca_of_issue": "BUG #1 (CORRIGIDO): GET /api/admin/pdv/tabela_preco retornava 500. Reprodução: GET /api/admin/pdv/tabela_preco com Bearer válido → 500. Causa raiz: server.py:821-823 enviava params['codFilial']=X (lowercase) sem DataInicial, mas a API oficial PDV LEGAL v1 (/v1/tabelapreco) exige CodFilial (capital C) E DataInicial (formato YYYY-MM-DDTHH:MM:SS). Os outros endpoints já usavam o formato correto (ver fetch_price_map() linha 289). Fix: padronizado para 'CodFilial' + 'DataInicial=2000-01-01T00:00:00' e adicionado codFilial para entidade 'estoque' também. Após restart do backend, 200 OK com 39 itens da tabela de preço."
+}

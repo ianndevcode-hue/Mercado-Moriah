@@ -1,25 +1,30 @@
 """Moriah Mercado - Backend FastAPI.
 
-Atua como intermediário seguro entre o app Expo e o PDV LEGAL / Tablet Cloud.
-Credenciais (client_id/secret/usuario/senha) ficam SÓ aqui.
-Quando o PDV não responde ou não está configurado, cai num modo MOCK
-para que o app continue funcional durante o desenvolvimento.
+API oficial PDV LEGAL: https://api.pdvlegal.com.br (v1 com /v1 prefixo).
+Schemas paginados: {current_page, total_pages, total_records, data:[...]}
+
+Estrutura:
+- /api/...        → app cliente (catálogo público, clube, pedidos)
+- /api/admin/...  → painel ADM (login JWT, CRUD via API PDV)
+- /api/web/...    → site institucional (cadastro do clube, contato)
 """
 from __future__ import annotations
 
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from fastapi import FastAPI, APIRouter, Header, HTTPException, Query, Request
+import jwt
+from fastapi import FastAPI, APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from motor.motor_asyncio import AsyncIOMotorClient
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, EmailStr, Field
 
 from pdv_config import config
-from pdv_client import PdvRoutes, pdv_get, pdv_post, pdv_put
+from pdv_client import PdvRoutes, pdv_delete, pdv_get, pdv_get_all, pdv_post, pdv_put
 from mock_data import MOCK_CATEGORIES, MOCK_PRODUCTS
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(name)s - %(message)s")
@@ -30,7 +35,7 @@ mongo = AsyncIOMotorClient(config.mongo_url)
 db = mongo[config.db_name]
 
 # ---------------- App ----------------
-app = FastAPI(title="Moriah Mercado API", version="1.0.0")
+app = FastAPI(title="Moriah Mercado API", version="2.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=config.allowed_origins if "*" not in config.allowed_origins else ["*"],
@@ -39,6 +44,48 @@ app.add_middleware(
     allow_headers=["*"],
 )
 api = APIRouter(prefix="/api")
+admin = APIRouter(prefix="/api/admin")
+
+bearer = HTTPBearer(auto_error=False)
+
+# ===================================================================
+# CACHE TTL
+# ===================================================================
+import time as _t
+_cache: dict[str, tuple[float, Any]] = {}
+CACHE_TTL = 60.0
+
+
+def _cache_get(key: str) -> Any | None:
+    item = _cache.get(key)
+    if not item:
+        return None
+    ts, val = item
+    if _t.time() - ts > CACHE_TTL:
+        _cache.pop(key, None)
+        return None
+    return val
+
+
+def _cache_set(key: str, val: Any) -> None:
+    _cache[key] = (_t.time(), val)
+
+
+# ===================================================================
+# HELPERS
+# ===================================================================
+def only_digits(s: str) -> str:
+    return re.sub(r"\D", "", s or "")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def now_dt_pdv() -> str:
+    """Formato datetime que o PDV LEGAL aceita: YYYY-MM-DDTHH:MM:SS"""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+
 
 # ===================================================================
 # MODELS
@@ -46,6 +93,8 @@ api = APIRouter(prefix="/api")
 class Category(BaseModel):
     id: str
     name: str
+    color: Optional[str] = None
+    product_count: Optional[int] = None
 
 
 class Product(BaseModel):
@@ -138,63 +187,68 @@ class Order(BaseModel):
     created_at: str
 
 
-class ClubSettings(BaseModel):
-    club_enabled: bool = True
-    default_discount_percent: float = 5
-    free_shipping_threshold: float = 150
-    default_max_qty_per_item: int = 0
-    default_limit_per_cpf: int = 0
-    require_terms_acceptance: bool = True
-    apply_discount_in_store: bool = True
-    terms_summary: Optional[str] = None
+class ClubLead(BaseModel):
+    """Lead capturado no site (cadastro pré-Clube sem app)."""
+    name: str
+    email: EmailStr
+    phone: str
+    cpf: Optional[str] = None
+    consent: bool = True
 
 
-class ClubPromotion(BaseModel):
-    id: str
-    title: str
-    description: Optional[str] = None
-    product_ids: list[str] = []
-    category_ids: list[str] = []
-    type: str = "percentual"
-    value: float = 0
-    buy_quantity: Optional[int] = None
-    pay_quantity: Optional[int] = None
-    min_quantity: int = 1
-    max_quantity: Optional[int] = None
-    limit_per_cpf: Optional[int] = None
-    start_date: str
-    end_date: str
-    enabled_online: bool = True
-    enabled_in_store: bool = True
-    active: bool = True
-    featured: bool = False
-    banner_image_url: Optional[str] = None
+class AdminLogin(BaseModel):
+    email: EmailStr
+    password: str
 
 
 # ===================================================================
-# HELPERS
+# AUTENTICAÇÃO ADMIN (JWT)
 # ===================================================================
-def only_digits(s: str) -> str:
-    return re.sub(r"\D", "", s or "")
+def make_jwt(email: str) -> str:
+    payload = {
+        "sub": email,
+        "role": "admin",
+        "iat": int(_t.time()),
+        "exp": int(_t.time()) + 12 * 60 * 60,
+    }
+    return jwt.encode(payload, config.jwt_secret, algorithm="HS256")
 
 
-def map_produto_pdv(
-    p: dict,
-    regular_price: float = 0.0,
-    club_price: Optional[float] = None,
-    stock: int = 0,
-) -> Product:
-    """ProdutoDto real do PDV LEGAL -> Product do app."""
-    cod = str(p.get("codigo") or p.get("codProduto") or p.get("id") or "")
-    name = str(p.get("descricaoCupom") or p.get("descricaoDetalhada") or p.get("descricao") or "").strip()
+def verify_jwt(token: str) -> dict:
+    try:
+        return jwt.decode(token, config.jwt_secret, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Token inválido ou expirado.")
+
+
+def require_admin(cred: Optional[HTTPAuthorizationCredentials] = Depends(bearer)) -> dict:
+    if not cred or not cred.credentials:
+        raise HTTPException(status_code=401, detail="Acesso restrito ao painel admin.")
+    return verify_jwt(cred.credentials)
+
+
+# ===================================================================
+# CATÁLOGO — Mapeadores PDV LEGAL v1
+# ===================================================================
+def map_grupo(g: dict) -> Category:
+    return Category(
+        id=str(g.get("codigo") or ""),
+        name=str(g.get("nome") or ""),
+        color=g.get("corIcone"),
+    )
+
+
+def map_produto(p: dict, regular_price: float = 0, club_price: Optional[float] = None, stock: int = 0) -> Product:
+    cod = str(p.get("codigo") or "")
+    name = str(p.get("descricaoCupom") or p.get("descricaoDetalhada") or "").strip()
     return Product(
         id=cod,
         pdv_product_id=cod,
         sku=str(p.get("codRefExterna") or "") or None,
-        ean=str(p.get("codigoEAN") or p.get("codEAN") or "") or None,
+        ean=str(p.get("codigoEAN") or "") or None,
         name=name,
         description=str(p.get("descricaoDetalhada") or name),
-        brand=str(p.get("marca") or "") or None,
+        brand=None,
         category_id=str(p.get("codGrupo") or "") or None,
         unit=str(p.get("unidade") or "un"),
         regular_price=regular_price,
@@ -205,105 +259,63 @@ def map_produto_pdv(
     )
 
 
-def map_grupo_pdv(g: dict) -> Category:
-    """GrupoProdutoDto real do PDV LEGAL -> Category."""
-    return Category(
-        id=str(g.get("codigo") or g.get("id") or ""),
-        name=str(g.get("nome") or g.get("descricao") or ""),
-    )
+async def fetch_grupos() -> list[dict]:
+    cached = _cache_get("grupos")
+    if cached is not None:
+        return cached
+    items = await pdv_get_all(PdvRoutes.grupos)
+    _cache_set("grupos", items)
+    return items
 
 
-async def fetch_price_table(filial: str | int) -> dict[str, float]:
-    """Tabela de preço por filial (codProduto -> valor). Com cache TTL."""
-    key = f"price:{filial}"
-    cached = _cache_get(key)
+async def fetch_produtos() -> list[dict]:
+    cached = _cache_get("produtos")
+    if cached is not None:
+        return cached
+    items = await pdv_get_all(PdvRoutes.produtos)
+    _cache_set("produtos", items)
+    return items
+
+
+async def fetch_price_map() -> dict[str, float]:
+    """Tabela de preços da filial (codProduto -> valor). API exige CodFilial + DataInicial."""
+    cached = _cache_get("price_map")
     if cached is not None:
         return cached
     out: dict[str, float] = {}
     try:
-        itens = await pdv_get(PdvRoutes.tabela_preco(filial))
-        for it in itens or []:
-            cod = str(it.get("codProduto") or "")
+        # DataInicial bem antiga pra trazer tudo
+        params = {
+            "CodFilial": int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else 0,
+            "DataInicial": "2000-01-01T00:00:00",
+        }
+        items = await pdv_get_all(PdvRoutes.tabela_preco, params=params)
+        for it in items:
+            # API oficial retorna o produto JUNTO com a tabela: campo é 'codigo' (não codProduto)
+            cod = str(it.get("codigo") or it.get("codProduto") or "")
             val = float(it.get("valor") or 0)
             if cod and val > 0:
                 out[cod] = val
     except Exception as e:
-        logger.warning("[catalog] falha tabela preço filial %s: %s", filial, e)
-    _cache_set(key, out)
+        logger.warning("[catalog] falha tabela preço: %s", e)
+    _cache_set("price_map", out)
     return out
 
 
-async def fetch_stock_map(filial: str | int) -> dict[str, int]:
-    """Estoque por filial (codProduto -> quantidade). Com cache TTL."""
-    key = f"stock:{filial}"
-    cached = _cache_get(key)
-    if cached is not None:
-        return cached
-    out: dict[str, int] = {}
+async def fetch_stock_for(cod_produto: str) -> int:
+    """Saldo do produto na filial via /v1/estoque/saldo/{cod}?codFilial=..."""
     try:
-        itens = await pdv_get(PdvRoutes.estoque_por_filial(filial))
-        for it in itens or []:
-            cod = str(it.get("codigo") or "")
-            qty = int(float(it.get("quantidade") or 0))
-            if cod:
-                out[cod] = qty
-    except Exception as e:
-        logger.warning("[catalog] falha estoque filial %s: %s", filial, e)
-    _cache_set(key, out)
-    return out
-
-
-async def fetch_pdv_produtos() -> list[dict]:
-    """Lista de produtos do PDV com cache."""
-    cached = _cache_get("produtos")
-    if cached is not None:
-        return cached
-    produtos = await pdv_get(PdvRoutes.produtos) or []
-    _cache_set("produtos", produtos)
-    return produtos
-
-
-async def fetch_pdv_grupos() -> list[dict]:
-    """Lista de grupos do PDV com cache."""
-    cached = _cache_get("grupos")
-    if cached is not None:
-        return cached
-    grupos = await pdv_get(PdvRoutes.grupo_produtos) or []
-    _cache_set("grupos", grupos)
-    return grupos
-
-
-async def fetch_club_price_map() -> dict[str, float]:
-    """Carrega a tabela de preço do Clube (filial específica do clube)."""
-    if not config.club_price_table_id:
-        return {}
-    return await fetch_price_table(config.club_price_table_id)
-
-
-def now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-# ---------------- Cache TTL ----------------
-_cache: dict[str, tuple[float, Any]] = {}
-CACHE_TTL = 60.0  # segundos
-
-
-def _cache_get(key: str) -> Any | None:
-    import time as _t
-    item = _cache.get(key)
-    if not item:
-        return None
-    ts, val = item
-    if _t.time() - ts > CACHE_TTL:
-        _cache.pop(key, None)
-        return None
-    return val
-
-
-def _cache_set(key: str, val: Any) -> None:
-    import time as _t
-    _cache[key] = (_t.time(), val)
+        body = await pdv_get(PdvRoutes.estoque_saldo(cod_produto), params={"codFilial": int(config.pdv_cod_filial)})
+        if not body:
+            return 0
+        # EstoqueSaldoDto: pode vir como {saldo: float} ou lista
+        if isinstance(body, list) and body:
+            return int(float(body[0].get("saldo") or 0))
+        if isinstance(body, dict):
+            return int(float(body.get("saldo") or 0))
+    except Exception:
+        pass
+    return 0
 
 
 # ===================================================================
@@ -315,6 +327,7 @@ async def health():
     return {
         "status": "ok",
         "service": "moriah-backend",
+        "version": "2.0.0",
         "pdv_configured": config.pdv_configured,
         "pdv_base_url": config.pdv_base_url,
         "time": now_iso(),
@@ -322,22 +335,20 @@ async def health():
 
 
 # ===================================================================
-# CATÁLOGO
+# CATÁLOGO PÚBLICO (/api/...)
 # ===================================================================
 @api.get("/categories")
 async def get_categories(only_with_products: bool = Query(True)):
-    """Lista categorias. Por padrão remove as que não têm produtos com preço cadastrado."""
     if config.pdv_configured:
         try:
-            grupos = await fetch_pdv_grupos()
-            cats = [map_grupo_pdv(g).model_dump() for g in (grupos or []) if g.get("ativo", True)]
+            grupos = await fetch_grupos()
+            cats = [map_grupo(g).model_dump() for g in grupos]
 
             if only_with_products and cats:
-                # Conta produtos por categoria
-                produtos = await fetch_pdv_produtos()
-                price_map = await fetch_price_table(config.pdv_cod_filial)
+                produtos = await fetch_produtos()
+                price_map = await fetch_price_map()
                 counts: dict[str, int] = {}
-                for p in produtos or []:
+                for p in produtos:
                     cod = str(p.get("codigo") or "")
                     grp = str(p.get("codGrupo") or "")
                     if grp and price_map.get(cod, 0) > 0 and p.get("status", True):
@@ -348,62 +359,44 @@ async def get_categories(only_with_products: bool = Query(True)):
             if cats:
                 return {"data": cats, "source": "pdv"}
         except Exception as e:
-            logger.warning("[catalog] PDV falhou em grupoprodutos, usando mock: %s", e)
+            logger.warning("[catalog] PDV grupos: %s", e)
     return {"data": MOCK_CATEGORIES, "source": "mock"}
 
 
 @api.get("/products")
-async def get_products(
-    category_id: Optional[str] = Query(None),
-    q: Optional[str] = Query(None),
-    page: Optional[int] = Query(None),
-):
+async def get_products(category_id: Optional[str] = None, q: Optional[str] = None):
     if config.pdv_configured:
         try:
-            produtos = await fetch_pdv_produtos()
-            # Tabela de preços da filial principal (preço regular)
-            price_map = await fetch_price_table(config.pdv_cod_filial)
-            # Estoque por produto na filial
-            stock_map = await fetch_stock_map(config.pdv_cod_filial)
-            # Tabela de preço do Clube (opcional)
-            club_map = await fetch_club_price_map()
+            produtos = await fetch_produtos()
+            price_map = await fetch_price_map()
 
             out: list[dict] = []
-            for p in produtos or []:
+            for p in produtos:
                 cod = str(p.get("codigo") or "")
                 if not cod:
                     continue
                 regular = price_map.get(cod, 0.0)
-                club = club_map.get(cod)
-                # Só exibe produtos com preço cadastrado e ativos
                 if regular <= 0 or not p.get("status", True):
                     continue
-                stock = stock_map.get(cod, 0)
-                prod = map_produto_pdv(p, regular_price=regular, club_price=club, stock=stock).model_dump()
-                out.append(prod)
+                out.append(map_produto(p, regular_price=regular, club_price=None, stock=0).model_dump())
 
-            # Filtros locais (PDV não suporta filtro em /produtos/get)
             if category_id:
                 out = [x for x in out if str(x.get("category_id")) == str(category_id)]
             if q:
                 ql = q.lower()
-                out = [x for x in out if ql in x["name"].lower() or (x.get("brand") and ql in str(x["brand"]).lower())]
+                out = [x for x in out if ql in x["name"].lower()]
 
             if out:
                 return {"data": out, "source": "pdv", "total": len(out)}
-            logger.info("[catalog] PDV sem produtos com preço cadastrado, usando mock")
         except Exception as e:
-            logger.warning("[catalog] PDV falhou em produtos, usando mock: %s", e)
+            logger.warning("[catalog] PDV produtos: %s", e)
 
     items = MOCK_PRODUCTS
     if category_id:
         items = [p for p in items if p["category_id"] == category_id]
     if q:
         ql = q.lower()
-        items = [
-            p for p in items
-            if ql in p["name"].lower() or (p.get("brand") and ql in p["brand"].lower())
-        ]
+        items = [p for p in items if ql in p["name"].lower() or (p.get("brand") and ql in p["brand"].lower())]
     return {"data": items, "source": "mock"}
 
 
@@ -411,23 +404,27 @@ async def get_products(
 # CLIENTE / CLUBE
 # ===================================================================
 async def _pdv_validate_club(cpf: str) -> dict:
-    """Valida no PDV LEGAL se o CPF é membro ativo do clube.
-    Busca rápida exige no mínimo 3 caracteres (vamos passar o CPF inteiro).
-    """
     doc = only_digits(cpf)
     if len(doc) != 11:
         return {"club_active": False}
     try:
         result = await pdv_get(PdvRoutes.cliente_busca_rapida(doc))
-        cliente = result[0] if isinstance(result, list) and result else result
+        # result pode ser lista, dict ou {data: [...]}
+        cliente = None
+        if isinstance(result, dict):
+            data = result.get("data")
+            if isinstance(data, list) and data:
+                cliente = data[0]
+            elif data is None and (result.get("codigo") or result.get("nome")):
+                cliente = result
+        elif isinstance(result, list) and result:
+            cliente = result[0]
         if not cliente:
             return {"club_active": False}
         codigo = str(cliente.get("codigo") or cliente.get("codCliente") or "")
         is_member = bool(
-            cliente.get("clube") is True
-            or cliente.get("participaClube") is True
-            or cliente.get("flagClube") == "S"
-            or cliente.get("codTabelaPreco")
+            cliente.get("clube") is True or cliente.get("participaClube") is True
+            or cliente.get("flagClube") == "S" or cliente.get("codTabelaPreco")
         )
         return {
             "club_active": is_member,
@@ -445,7 +442,6 @@ async def validate_club(body: dict):
     if not cpf:
         raise HTTPException(status_code=400, detail="CPF obrigatório.")
     if not config.pdv_configured:
-        # Em modo mock, considera todo CPF válido como membro
         return {"club_active": True, "name": None, "pdv_customer_id": None, "source": "mock"}
     return await _pdv_validate_club(cpf)
 
@@ -467,30 +463,43 @@ async def register_customer(body: CustomerIn):
     if config.pdv_configured:
         try:
             found = await pdv_get(PdvRoutes.cliente_busca_rapida(doc))
-            cliente = found[0] if isinstance(found, list) and found else found
-            pdv_customer_id = str(cliente.get("codigo") or cliente.get("codCliente")) if cliente else None
+            cliente = None
+            if isinstance(found, dict):
+                data = found.get("data")
+                if isinstance(data, list) and data:
+                    cliente = data[0]
+            elif isinstance(found, list) and found:
+                cliente = found[0]
+            pdv_customer_id = str(cliente.get("codigo") or "") if cliente else None
         except Exception:
-            pdv_customer_id = None
+            pass
 
         payload = {
-            "codigo": pdv_customer_id,
             "nome": body.name,
             "cpfCnpj": doc,
             "email": body.email,
             "telefone": only_digits(body.phone),
             "participaClube": body.accepted_club_terms,
-            "endereco": body.address.model_dump() if body.address else None,
+            "endereco": body.address.street if body.address else "",
+            "numeroEndereco": body.address.number if body.address else "",
+            "bairro": body.address.district if body.address else "",
+            "cidade": body.address.city if body.address else "",
+            "estado": body.address.state if body.address else "",
+            "cep": only_digits(body.address.zip_code) if body.address and body.address.zip_code else "",
+            "ativo": True,
         }
         try:
-            saved = await (pdv_put(PdvRoutes.cliente_update, payload) if pdv_customer_id else pdv_post(PdvRoutes.cliente_save, payload))
-            if saved:
+            if pdv_customer_id:
+                saved = await pdv_put(PdvRoutes.cliente_id(pdv_customer_id), payload)
+            else:
+                saved = await pdv_post(PdvRoutes.cliente, payload)
+            if isinstance(saved, dict):
                 pdv_customer_id = str(saved.get("codigo") or pdv_customer_id or "")
         except Exception as e:
-            logger.warning("[customers] PDV save falhou: %s. Seguindo em mock.", e)
+            logger.warning("[customers] save PDV: %s", e)
 
-    # Salva localmente no Mongo
     cust_id = f"cust-{doc}"
-    doc_to_store = {
+    doc_store = {
         "id": cust_id,
         "pdv_customer_id": pdv_customer_id,
         "name": body.name,
@@ -501,8 +510,7 @@ async def register_customer(body: CustomerIn):
         "address": body.address.model_dump() if body.address else None,
         "created_at": now_iso(),
     }
-    await db.customers.update_one({"id": cust_id}, {"$set": doc_to_store}, upsert=True)
-
+    await db.customers.update_one({"id": cust_id}, {"$set": doc_store}, upsert=True)
     return Customer(
         id=cust_id,
         pdv_customer_id=pdv_customer_id,
@@ -511,7 +519,7 @@ async def register_customer(body: CustomerIn):
         email=body.email,
         phone=body.phone,
         accepted_club_terms=body.accepted_club_terms,
-        club_active=body.accepted_club_terms,  # otimista; validado no checkout
+        club_active=body.accepted_club_terms,
         address=body.address,
     ).model_dump()
 
@@ -528,18 +536,14 @@ async def submit_order(body: OrderIn):
     if not body.items:
         raise HTTPException(status_code=400, detail="Pedido sem itens.")
 
-    # Revalida clube
     is_club_member = False
     if body.customer_cpf:
         validated = await validate_club({"cpf": body.customer_cpf})
         is_club_member = bool(validated.get("club_active"))
 
-    # Recalcula preços efetivos no servidor (nunca confia no app)
     lines: list[OrderItem] = []
     subtotal = 0.0
     club_discount = 0.0
-
-    # Index by product id for name lookup
     name_map = {p["pdv_product_id"]: p["name"] for p in MOCK_PRODUCTS}
 
     for it in body.items:
@@ -561,36 +565,46 @@ async def submit_order(body: OrderIn):
     external_order_id = body.external_order_id or _generate_order_id()
     pdv_sale_id: Optional[str] = None
 
-    # Registra venda no PDV LEGAL via Integrador (pedido externo) se configurado
     if config.pdv_configured:
-        # Estrutura aceita pela rota /integrador/savePedido (pedido externo do app)
-        pedido_payload = {
-            "identificador": external_order_id,
-            "codFilial": int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else config.pdv_cod_filial,
+        # API oficial: /v1/venda — schema VendaSaveDto
+        venda_payload = {
+            "vendaId": uuid.uuid4().hex[:18].upper(),
+            "terminalId": "WEB-APP",
+            "codFilial": int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else 0,
+            "codCupom": int(_t.time()) if False else 0,
+            "dataAbertura": now_dt_pdv(),
+            "dataFechamento": now_dt_pdv(),
+            "valorTotal": subtotal - club_discount,
+            "valorDesconto": club_discount,
+            "valorBruto": subtotal,
+            "codRefExterna": external_order_id,
             "codCliente": body.customer_pdv_id,
-            "cpfCliente": only_digits(body.customer_cpf or ""),
-            "formaPagamento": body.payment_method,
-            "tipoEntrega": body.delivery_type,
-            "observacao": "Pedido via app Mercado Moriah",
             "itens": [
                 {
-                    "sequencia": idx + 1,
-                    "codProduto": l.pdv_product_id,
-                    "quantidade": l.quantity,
+                    "sequencia": i + 1,
+                    "codProduto": int(l.pdv_product_id) if l.pdv_product_id.isdigit() else 0,
+                    "quantidade": float(l.quantity),
                     "valorUnitario": l.club_unit_price,
-                    "valorUnitarioOriginal": l.regular_unit_price,
-                    "desconto": max(0.0, (l.regular_unit_price - l.club_unit_price) * l.quantity),
-                    "observacao": l.discount_reason,
+                    "valorBruto": l.regular_unit_price * l.quantity,
+                    "valorTotal": l.club_unit_price * l.quantity,
+                    "valorDesconto": (l.regular_unit_price - l.club_unit_price) * l.quantity,
+                    "descricao": l.name or "",
+                    "observacao": l.discount_reason or "",
                 }
-                for idx, l in enumerate(lines)
+                for i, l in enumerate(lines)
             ],
+            "pagamentos": [{
+                "codFormaPagamento": 0,
+                "descricao": body.payment_method.upper(),
+                "valor": subtotal - club_discount,
+            }],
         }
         try:
-            res = await pdv_post(PdvRoutes.integrador_save_pedido, pedido_payload)
-            pdv_sale_id = str(res.get("codigo") or res.get("id") or res.get("identificador") or external_order_id) if res else external_order_id
-            logger.info("[orders] pedido registrado no PDV: %s", pdv_sale_id)
+            res = await pdv_post(PdvRoutes.venda, venda_payload)
+            pdv_sale_id = str(res.get("codigo") or res.get("vendaId") or external_order_id) if res else external_order_id
+            logger.info("[orders] PDV venda OK: %s", pdv_sale_id)
         except Exception as e:
-            logger.warning("[orders] PDV /integrador/savePedido falhou: %s — pedido salvo localmente.", e)
+            logger.warning("[orders] PDV venda falhou: %s — salvo localmente.", e)
 
     total = subtotal - club_discount
     order = Order(
@@ -607,17 +621,14 @@ async def submit_order(body: OrderIn):
         items=lines,
         created_at=now_iso(),
     )
-
-    # Persiste localmente
     doc = order.model_dump()
     doc["customer_cpf"] = only_digits(body.customer_cpf or "")
     await db.orders.insert_one(doc)
-
     return order.model_dump()
 
 
 @api.get("/orders")
-async def list_orders(cpf: Optional[str] = Query(None)):
+async def list_orders(cpf: Optional[str] = None):
     q: dict[str, Any] = {}
     if cpf:
         q["customer_cpf"] = only_digits(cpf)
@@ -626,17 +637,78 @@ async def list_orders(cpf: Optional[str] = Query(None)):
 
 
 # ===================================================================
-# PROMOÇÕES / CONFIG CLUBE (persistido no Mongo)
+# SITE INSTITUCIONAL — Leads do Clube
 # ===================================================================
+@api.post("/web/club-signup")
+async def web_club_signup(body: ClubLead):
+    doc = {
+        "id": str(uuid.uuid4()),
+        "name": body.name.strip(),
+        "email": str(body.email).lower(),
+        "phone": only_digits(body.phone),
+        "cpf": only_digits(body.cpf or ""),
+        "consent": body.consent,
+        "created_at": now_iso(),
+        "source": "website",
+        "synced_to_pdv": False,
+    }
+    await db.club_leads.update_one(
+        {"email": doc["email"]}, {"$setOnInsert": doc}, upsert=True
+    )
+    return {"ok": True, "message": "Recebido! Em breve entraremos em contato."}
+
+
+@api.get("/web/store-info")
+async def store_info():
+    return {
+        "name": "Moriah Mercado",
+        "city": "Marília",
+        "state": "SP",
+        "address": "Rua Nove de Julho, 376 - Centro",
+        "phone": "(14) 99999-9999",
+        "email": "contato@moriahmercado.com",
+        "hours": "Seg-Sáb: 7h-22h · Dom: 8h-20h",
+        "instagram": "@moriahmercado",
+        "cnpj": "66.222.719/0001-85",
+    }
+
+
+# ===================================================================
+# PROMOÇÕES (locais — Mongo)
+# ===================================================================
+class ClubSettings(BaseModel):
+    club_enabled: bool = True
+    default_discount_percent: float = 5
+    free_shipping_threshold: float = 150
+    default_max_qty_per_item: int = 0
+    default_limit_per_cpf: int = 0
+    require_terms_acceptance: bool = True
+    apply_discount_in_store: bool = True
+    terms_summary: Optional[str] = None
+
+
+class ClubPromotion(BaseModel):
+    id: str
+    title: str
+    description: Optional[str] = None
+    product_ids: list[str] = []
+    category_ids: list[str] = []
+    type: str = "percentual"
+    value: float = 0
+    start_date: str
+    end_date: str
+    active: bool = True
+    featured: bool = False
+    banner_image_url: Optional[str] = None
+
+
 DEFAULT_SETTINGS = ClubSettings().model_dump()
 
 
 async def _get_settings_doc() -> dict:
     doc = await db.club_settings.find_one({"_id": "settings"}, {"_id": 0})
     if not doc:
-        await db.club_settings.update_one(
-            {"_id": "settings"}, {"$set": {**DEFAULT_SETTINGS}}, upsert=True
-        )
+        await db.club_settings.update_one({"_id": "settings"}, {"$set": {**DEFAULT_SETTINGS}}, upsert=True)
         return DEFAULT_SETTINGS
     return doc
 
@@ -651,8 +723,7 @@ async def list_promotions():
 async def active_promotions():
     now = now_iso()
     docs = await db.promotions.find(
-        {"active": True, "start_date": {"$lte": now}, "end_date": {"$gte": now}},
-        {"_id": 0},
+        {"active": True, "start_date": {"$lte": now}, "end_date": {"$gte": now}}, {"_id": 0}
     ).to_list(200)
     return {"data": docs}
 
@@ -662,86 +733,244 @@ async def get_settings():
     return await _get_settings_doc()
 
 
-def _require_admin(x_admin_key: Optional[str]):
-    if not config.admin_api_key or x_admin_key != config.admin_api_key:
-        raise HTTPException(status_code=401, detail="Não autorizado.")
-
-
-@api.put("/promotions/settings")
-async def put_settings(body: ClubSettings, x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key")):
-    _require_admin(x_admin_key)
-    await db.club_settings.update_one({"_id": "settings"}, {"$set": body.model_dump()}, upsert=True)
-    return body.model_dump()
-
-
-@api.put("/promotions/{promo_id}")
-async def upsert_promotion(promo_id: str, body: ClubPromotion, x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key")):
-    _require_admin(x_admin_key)
-    promo = body.model_dump()
-    promo["id"] = promo_id
-    await db.promotions.update_one({"id": promo_id}, {"$set": promo}, upsert=True)
-    return promo
-
-
-@api.delete("/promotions/{promo_id}", status_code=204)
-async def delete_promotion(promo_id: str, x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key")):
-    _require_admin(x_admin_key)
-    await db.promotions.delete_one({"id": promo_id})
-    return None
-
-
 # ===================================================================
-# WEBHOOK PDV LEGAL
+# WEBHOOK PDV
 # ===================================================================
 @api.post("/webhooks/pdvlegal")
 async def pdv_webhook(req: Request, x_webhook_token: Optional[str] = Header(None, alias="X-Webhook-Token")):
     if not config.webhook_token or x_webhook_token != config.webhook_token:
         raise HTTPException(status_code=401, detail="Webhook não autorizado.")
     payload = await req.json()
-    summary = {
-        "produtos": len(payload.get("produtos") or []),
-        "precos": len(payload.get("precos") or []),
-        "estoque": len(payload.get("estoque") or []),
-        "vendas": len(payload.get("vendas") or []),
-    }
-    # Invalida cache para próxima requisição buscar dados frescos
     _cache.clear()
-    logger.info("[webhook] mudanças recebidas: %s — cache invalidado", summary)
-    return {"received": True, "summary": summary, "cache_cleared": True}
+    return {"received": True, "payload_keys": list(payload.keys()) if isinstance(payload, dict) else [], "cache_cleared": True}
 
 
-@api.post("/admin/cache/clear")
-async def admin_clear_cache(x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key")):
-    _require_admin(x_admin_key)
+# ===================================================================
+# ADMIN — Login + CRUD via PDV LEGAL v1
+# ===================================================================
+@admin.post("/login")
+async def admin_login(body: AdminLogin):
+    if not config.admin_email or not config.admin_password:
+        raise HTTPException(status_code=500, detail="Painel admin não configurado.")
+    if body.email.lower() != config.admin_email.lower() or body.password != config.admin_password:
+        raise HTTPException(status_code=401, detail="Credenciais inválidas.")
+    token = make_jwt(config.admin_email.lower())
+    return {"token": token, "email": config.admin_email, "expires_in": 12 * 3600}
+
+
+@admin.get("/me")
+async def admin_me(user: dict = Depends(require_admin)):
+    return {"email": user["sub"], "role": user.get("role", "admin")}
+
+
+@admin.get("/dashboard")
+async def admin_dashboard(_: dict = Depends(require_admin)):
+    """Resumo rápido para o painel."""
+    try:
+        produtos = await fetch_produtos()
+        grupos = await fetch_grupos()
+        price_map = await fetch_price_map()
+    except Exception as e:
+        logger.warning("[admin] dashboard PDV: %s", e)
+        produtos, grupos, price_map = [], [], {}
+
+    fornecedores: list[dict] = []
+    try:
+        fornecedores = await pdv_get_all(PdvRoutes.fornecedor)
+    except Exception as e:
+        logger.warning("[admin] dashboard fornecedores: %s", e)
+
+    orders_count = await db.orders.count_documents({})
+    leads_count = await db.club_leads.count_documents({})
+    customers_count = await db.customers.count_documents({})
+
+    return {
+        "pdv": {
+            "products_total": len(produtos),
+            "products_with_price": sum(1 for p in produtos if price_map.get(str(p.get("codigo") or ""), 0) > 0),
+            "categories": len(grupos),
+            "suppliers": len(fornecedores),
+        },
+        "local": {
+            "orders": orders_count,
+            "club_leads": leads_count,
+            "customers_registered": customers_count,
+        },
+        "synced_at": now_iso(),
+    }
+
+
+# Genérico: passthrough seguro para listar entidades PDV
+@admin.get("/pdv/{entity}")
+async def admin_pdv_list(entity: str, page: int = 1, page_size: int = 50, _: dict = Depends(require_admin)):
+    paths = {
+        "produtos": PdvRoutes.produtos,
+        "grupos": PdvRoutes.grupos,
+        "classes": PdvRoutes.classes,
+        "clientes": PdvRoutes.cliente,
+        "fornecedores": PdvRoutes.fornecedor,
+        "filiais": PdvRoutes.filial,
+        "formas_pagamento": PdvRoutes.forma_pagamento,
+        "pontos_venda": PdvRoutes.ponto_venda,
+        "impressoras": PdvRoutes.impressora,
+        "tabela_preco": PdvRoutes.tabela_preco,
+        "estoque": PdvRoutes.estoque,
+    }
+    if entity not in paths:
+        raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
+    params: dict[str, Any] = {"Pagina": page, "TamanhoPagina": page_size}
+    if entity == "tabela_preco" and config.pdv_cod_filial:
+        params["CodFilial"] = (
+            int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else config.pdv_cod_filial
+        )
+        params["DataInicial"] = "2000-01-01T00:00:00"
+    if entity == "estoque" and config.pdv_cod_filial:
+        params["codFilial"] = (
+            int(config.pdv_cod_filial) if str(config.pdv_cod_filial).isdigit() else config.pdv_cod_filial
+        )
+    body = await pdv_get(paths[entity], params=params)
+    return body or {"data": [], "current_page": page, "total_pages": 1, "total_records": 0}
+
+
+@admin.get("/pdv/{entity}/{cod}")
+async def admin_pdv_get(entity: str, cod: str, _: dict = Depends(require_admin)):
+    route_map = {
+        "produtos": PdvRoutes.produto_id,
+        "grupos": PdvRoutes.grupo_id,
+        "classes": PdvRoutes.classe_id,
+        "clientes": PdvRoutes.cliente_id,
+        "fornecedores": PdvRoutes.fornecedor_id,
+        "tabela_preco": PdvRoutes.tabela_preco_id,
+        "estoque": PdvRoutes.estoque_id,
+    }
+    if entity not in route_map:
+        raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
+    body = await pdv_get(route_map[entity](cod))
+    if body is None:
+        raise HTTPException(status_code=404, detail="Registro não encontrado.")
+    return body
+
+
+@admin.post("/pdv/{entity}")
+async def admin_pdv_create(entity: str, payload: dict, _: dict = Depends(require_admin)):
+    paths = {
+        "produtos": PdvRoutes.produtos,
+        "grupos": PdvRoutes.grupos,
+        "classes": PdvRoutes.classes,
+        "clientes": PdvRoutes.cliente,
+        "fornecedores": PdvRoutes.fornecedor,
+        "tabela_preco": PdvRoutes.tabela_preco,
+    }
+    if entity not in paths:
+        raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
+    res = await pdv_post(paths[entity], payload)
+    _cache.clear()
+    return res or {"ok": True}
+
+
+@admin.put("/pdv/{entity}/{cod}")
+async def admin_pdv_update(entity: str, cod: str, payload: dict, _: dict = Depends(require_admin)):
+    route_map = {
+        "produtos": PdvRoutes.produto_id,
+        "grupos": PdvRoutes.grupo_id,
+        "classes": PdvRoutes.classe_id,
+        "clientes": PdvRoutes.cliente_id,
+        "fornecedores": PdvRoutes.fornecedor_id,
+        "tabela_preco": PdvRoutes.tabela_preco_id,
+    }
+    if entity not in route_map:
+        raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
+    res = await pdv_put(route_map[entity](cod), payload)
+    _cache.clear()
+    return res or {"ok": True}
+
+
+@admin.delete("/pdv/{entity}/{cod}")
+async def admin_pdv_delete(entity: str, cod: str, _: dict = Depends(require_admin)):
+    route_map = {
+        "produtos": PdvRoutes.produto_id,
+        "grupos": PdvRoutes.grupo_id,
+        "classes": PdvRoutes.classe_id,
+        "clientes": PdvRoutes.cliente_id,
+        "fornecedores": PdvRoutes.fornecedor_id,
+    }
+    if entity not in route_map:
+        raise HTTPException(status_code=404, detail=f"Entidade '{entity}' não suportada.")
+    await pdv_delete(route_map[entity](cod))
+    _cache.clear()
+    return {"ok": True}
+
+
+@admin.get("/auxiliares/cfop")
+async def aux_cfop(_: dict = Depends(require_admin)):
+    return await pdv_get(PdvRoutes.cfop) or []
+
+
+@admin.get("/auxiliares/csosn")
+async def aux_csosn(_: dict = Depends(require_admin)):
+    return await pdv_get(PdvRoutes.csosn) or []
+
+
+@admin.get("/auxiliares/ncm/{cod}")
+async def aux_ncm(cod: str, _: dict = Depends(require_admin)):
+    return await pdv_get(PdvRoutes.ncm(cod)) or {}
+
+
+@admin.get("/auxiliares/unidademedida")
+async def aux_unidade(_: dict = Depends(require_admin)):
+    return await pdv_get(PdvRoutes.unidademedida) or []
+
+
+@admin.get("/auxiliares/estados")
+async def aux_estados(_: dict = Depends(require_admin)):
+    return await pdv_get(PdvRoutes.estados) or []
+
+
+@admin.get("/auxiliares/cep/{cep}")
+async def aux_cep(cep: str, _: dict = Depends(require_admin)):
+    return await pdv_get(PdvRoutes.cep(only_digits(cep))) or {}
+
+
+@admin.get("/leads")
+async def admin_leads(_: dict = Depends(require_admin)):
+    docs = await db.club_leads.find({}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return {"data": docs, "total": len(docs)}
+
+
+@admin.delete("/leads/{lead_id}")
+async def admin_lead_delete(lead_id: str, _: dict = Depends(require_admin)):
+    await db.club_leads.delete_one({"id": lead_id})
+    return {"ok": True}
+
+
+@admin.post("/cache/clear")
+async def admin_cache_clear(_: dict = Depends(require_admin)):
     n = len(_cache)
     _cache.clear()
     return {"cleared": n}
 
 
-@api.post("/admin/sync")
-async def admin_force_sync(x_admin_key: Optional[str] = Header(None, alias="X-Admin-Key")):
-    """Força sincronização puxando catálogo do PDV LEGAL agora."""
-    _require_admin(x_admin_key)
+@admin.post("/sync")
+async def admin_sync(_: dict = Depends(require_admin)):
     if not config.pdv_configured:
         raise HTTPException(status_code=400, detail="PDV LEGAL não configurado.")
     _cache.clear()
-    grupos = await fetch_pdv_grupos()
-    produtos = await fetch_pdv_produtos()
-    price_map = await fetch_price_table(config.pdv_cod_filial)
-    stock_map = await fetch_stock_map(config.pdv_cod_filial)
+    grupos = await fetch_grupos()
+    produtos = await fetch_produtos()
+    price_map = await fetch_price_map()
     return {
         "categories": len(grupos),
         "products_total": len(produtos),
         "products_with_price": sum(1 for p in produtos if price_map.get(str(p.get("codigo") or ""), 0) > 0),
-        "stock_items": len(stock_map),
         "synced_at": now_iso(),
     }
 
 
 # ===================================================================
-# REGISTER ROUTES
+# REGISTRO
 # ===================================================================
 app.include_router(api)
+app.include_router(admin)
 
 
 @app.get("/")
@@ -750,5 +979,5 @@ async def root():
 
 
 @app.on_event("shutdown")
-async def shutdown_db_client():
+async def shutdown_db():
     mongo.close()
