@@ -74,11 +74,13 @@ export default function HomeScreen() {
       <View style={styles.header}>
         <View style={styles.headerRow}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <MoriahLogo size={56} variant="white" />
-            <View>
-              <Text style={styles.brand}>Mercado Moriah</Text>
-              <Text style={styles.brandSub}>{isClubMember ? "Clube Moriah ✓" : "Frescor & Economia"}</Text>
-            </View>
+            <MoriahLogo size={64} variant="white" />
+            {isClubMember && (
+              <View style={styles.clubBadge}>
+                <Ionicons name="checkmark-circle" size={14} color={colors.white} />
+                <Text style={styles.clubBadgeText}>Clube ATIVO</Text>
+              </View>
+            )}
           </View>
           <Pressable testID="home-search-icon" onPress={() => router.push("/search")} style={styles.iconBtn}>
             <Ionicons name="search" size={22} color={colors.white} />
@@ -225,6 +227,16 @@ const styles = StyleSheet.create({
   },
   brand: { color: colors.white, fontSize: fontSize.heading, fontWeight: "800" },
   brandSub: { color: colors.white, opacity: 0.85, fontSize: fontSize.small },
+  clubBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: radii.pill,
+    backgroundColor: "rgba(255,255,255,0.18)",
+  },
+  clubBadgeText: { color: colors.white, fontWeight: "800", fontSize: 11, letterSpacing: 0.3 },
   iconBtn: { padding: 8 },
   searchPill: {
     marginTop: spacing.md,

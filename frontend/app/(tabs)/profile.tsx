@@ -21,10 +21,10 @@ export default function ProfileScreen() {
           <Text style={styles.title}>Perfil</Text>
         </View>
         <View style={{ flex: 1, padding: spacing.lg, gap: spacing.lg, alignItems: "center", justifyContent: "center" }}>
-          <MoriahLogo size={56} />
-          <Text style={styles.welcome}>Bem-vindo ao Moriah Mercado</Text>
+          <MoriahLogo size={72} />
+          <Text style={styles.welcome}>Bem-vindo!</Text>
           <Text style={styles.welcomeSub}>
-            Faça parte do Clube Moriah e tenha descontos exclusivos em milhares de produtos.
+            Faça parte do Clube e tenha descontos exclusivos em milhares de produtos.
           </Text>
           <View style={{ width: "100%", gap: 12 }}>
             <PrimaryButton
